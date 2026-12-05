@@ -7,6 +7,7 @@ const state = {
   tab: 'panel',
   knownIds: new Set(),
   pendingPrompt: null,
+  vibrateResult: null,
   devices: {
     pc: { connected: false, data: null },
     android: { connected: false, serial: null, data: null },
@@ -156,7 +157,7 @@ async function pollAgentAndDevices() {
 async function analyzePc() {
   const msg = document.getElementById('connectStatusMsg');
   if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Agente local desconectado. Inicia el agente y pulsa Reintentar.';
+    if (msg) msg.textContent = 'Agente local desconectado. Inicia el agente en tu PC y pulsa Reintentar.';
     await pollAgentAndDevices();
     return;
   }
@@ -180,7 +181,7 @@ async function inspectAdbDevice(serial, deviceKey = 'android') {
     if (msg) msg.textContent = 'Agente local desconectado.';
     return;
   }
-  if (msg) msg.textContent = 'Inspeccionando dispositivo ADB a fondo...';
+  if (msg) msg.textContent = 'Inspeccionando kernel, pantalla, cámaras y sensores vía ADB...';
   const q = serial ? `?serial=${encodeURIComponent(serial)}` : '';
   try {
     const res = await fetch(`${AGENT_URL}/api/adb/inspect${q}`);
@@ -199,6 +200,29 @@ async function inspectAdbDevice(serial, deviceKey = 'android') {
   renderAll();
 }
 
+async function runVibratorTest(serial, durationMs = 350) {
+  const msg = document.getElementById('connectStatusMsg');
+  if (!state.agentOnline) {
+    if (msg) msg.textContent = 'Agente local desconectado.';
+    return;
+  }
+  if (msg) msg.textContent = `Ejecutando prueba de vibración (${durationMs} ms)...`;
+  try {
+    const res = await fetch(`${AGENT_URL}/api/adb/test-vibrate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serial, durationMs })
+    });
+    const json = await res.json();
+    state.vibrateResult = json;
+    if (msg) msg.textContent = json.diagnosticNote || 'Prueba completada.';
+  } catch (e) {
+    state.vibrateResult = { ok: false, error: e.message };
+    if (msg) msg.textContent = `Error en vibración: ${e.message}`;
+  }
+  renderTab();
+}
+
 function renderModeStatus() {
   const dot = document.getElementById('modeDot');
   const title = document.getElementById('modeTitle');
@@ -211,7 +235,7 @@ function renderModeStatus() {
   } else {
     dot.classList.remove('live');
     title.textContent = 'Agente Local Desconectado';
-    desc.textContent = 'Sin conexión a 127.0.0.1:3000. Inicia el agente para lectura real.';
+    desc.textContent = 'Sin conexión a 127.0.0.1:3000. El análisis real requiere el agente corriendo en la PC.';
   }
 }
 
@@ -219,7 +243,7 @@ function renderHero() {
   const hero = document.getElementById('heroCard');
   const meta = {
     pc: ['Esta Computadora', 'Lectura real de CPU, RAM, discos, batería y red vía agente local'],
-    android: ['Android (ADB)', 'Inspección profunda vía ADB: propiedades, batería, memoria, almacenamiento, red y kernel'],
+    android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de actuadores vía ADB'],
     switch: ['Nintendo Switch (USB)', 'Detección USB VID/PID vía agente local'],
     tv: ['Smart TV (ADB IP)', 'Conexión por red IP:5555 a un equipo Android TV / Smart TV real'],
     ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
@@ -271,6 +295,9 @@ function kvRows(pairs) {
 function renderAndroidTab(d) {
   const mem = d.memory || {};
   const bat = d.battery || {};
+  const disp = d.display || {};
+  const cams = d.cameras || { lines: [], props: [] };
+  const sensors = d.sensors || [];
 
   if (state.tab === 'panel') {
     return `
@@ -296,17 +323,24 @@ function renderAndroidTab(d) {
   }
 
   if (state.tab === 'hardware') {
+    const camSummary = cams.lines.length
+      ? cams.lines.join(' // ')
+      : (cams.props.length ? cams.props.join(' // ') : 'No reportado por servicio de cámara');
+    const sensorSummary = sensors.length ? sensors.join(' // ') : 'No reportado por sensorservice';
+
     return `
       <div class="card">
-        <div class="card-title">Hardware, Pantalla y Almacenamiento (Android)</div>
+        <div class="card-title">Hardware, Pantalla, Cámaras y Sensores</div>
         ${kvRows([
-          ['Modelo', valOrMissing(d.model)],
-          ['Nombre en código', valOrMissing(d.deviceCodename)],
+          ['Modelo / Codename', `${valOrMissing(d.model)} (${valOrMissing(d.deviceCodename)})`],
           ['Fabricante / Marca', `${valOrMissing(d.manufacturer)} / ${valOrMissing(d.brand)}`],
           ['Plataforma / Hardware', valOrMissing(d.hardwarePlatform)],
           ['Arquitectura ABI', valOrMissing(d.abi)],
           ['CPU / /proc/cpuinfo', valOrMissing(d.cpuInfo)],
-          ['Resolución de pantalla', valOrMissing(d.displaySize)],
+          ['Pantalla (resolución / densidad)', `${valOrMissing(disp.size)} | ${valOrMissing(disp.density)}`],
+          ['Refresco / Pista de panel', `${valOrMissing(disp.refreshRate)} | ${valOrMissing(disp.panelHint)}`],
+          ['Cámaras reportadas', camSummary],
+          ['Sensores reportados', sensorSummary],
           ['Almacenamiento (/data)', valOrMissing(d.storageSummary)]
         ])}
       </div>
@@ -316,13 +350,14 @@ function renderAndroidTab(d) {
   if (state.tab === 'system') {
     return `
       <div class="card">
-        <div class="card-title">Sistema Operativo y Kernel</div>
+        <div class="card-title">Desglose de Kernel y Sistema Operativo</div>
         ${kvRows([
           ['Versión Android', valOrMissing(d.androidVersion)],
           ['Nivel de API (SDK)', valOrMissing(d.sdk)],
           ['Parche de seguridad', valOrMissing(d.securityPatch)],
           ['Compilación (Build)', valOrMissing(d.buildId)],
           ['Kernel (/proc/version)', valOrMissing(d.kernelVersion)],
+          ['Uname (uname -a)', valOrMissing(d.unameInfo)],
           ['Serial / Target ADB', valOrMissing(d.serial)]
         ])}
       </div>
@@ -358,18 +393,24 @@ function renderAndroidTab(d) {
     `;
   }
 
-  const notes = [];
-  if (bat.tempC != null && bat.tempC >= 42) notes.push(`Temperatura de batería alta (${bat.tempC}°C).`);
-  if (mem.usedPercent != null && mem.usedPercent >= 85) notes.push(`Uso de RAM elevado (${mem.usedPercent}%).`);
-  if (d.kernelVersion === 'No reportado') notes.push('No se pudo leer /proc/version (restricción de permisos o shell).');
+  const vibHtml = state.vibrateResult
+    ? `
+      <div class="diag-item" style="margin-top:12px;">
+        <h4>Resultado de prueba de vibración</h4>
+        <p>${valOrMissing(state.vibrateResult.diagnosticNote || state.vibrateResult.error)}</p>
+        <p class="subtitle" style="margin-top:4px;">Estado vibrador: ${valOrMissing(state.vibrateResult.vibratorState)}</p>
+      </div>
+    `
+    : '';
+
   return `
     <div class="card">
-      <div class="card-title">Diagnóstico Técnico y Limitaciones Reportadas</div>
-      ${kvRows([
-        ['Estado general', notes.length ? 'Revisar observaciones' : 'Sin anomalías críticas reportadas'],
-        ['Observaciones', notes.length ? notes.join(' ') : 'Lectura completada sin alertas críticas'],
-        ['Datos no expuestos por ADB/ROM', 'Ciclos exactos de batería y salud interna SOH suelen requerir root o kernel específico']
-      ])}
+      <div class="card-title">Diagnóstico Activo y Pruebas de Hardware</div>
+      <p class="subtitle" style="margin-bottom:10px;">
+        Ejecuta una prueba real de vibración sobre el teléfono conectado por ADB para comprobar su actuador háptico:
+      </p>
+      <button class="btn btn-primary btn-sm" id="runVibrateTestBtn">Probar Vibración (350 ms)</button>
+      ${vibHtml}
     </div>
   `;
 }
@@ -379,6 +420,10 @@ function renderTab() {
   const cur = state.devices[state.device];
 
   if (!cur.connected || !cur.data) {
+    const mobileHint = /Android|iPhone|iPad/i.test(navigator.userAgent)
+      ? ' Nota: un navegador en teléfono no lee su propio hardware ni ejecuta ADB por sí solo; el agente debe correr en la PC donde se conecta el dispositivo.'
+      : '';
+
     container.innerHTML = `
       <div class="card">
         <div class="card-title">Sin dispositivo conectado en este módulo</div>
@@ -386,8 +431,8 @@ function renderTab() {
           ${
             state.agentOnline
               ? 'Conecta el dispositivo por USB (con Depuración USB activada en Android) o por IP ADB, y pulsa Analizar a Fondo.'
-              : 'El agente local no responde en http://127.0.0.1:3000. Inícialo y pulsa Reintentar.'
-          }
+              : 'El agente local no responde en http://127.0.0.1:3000. Inícialo en tu PC y pulsa Reintentar.'
+          }${mobileHint}
         </p>
       </div>
     `;
@@ -396,6 +441,10 @@ function renderTab() {
 
   if (state.device === 'android' || state.device === 'tv') {
     container.innerHTML = renderAndroidTab(cur.data);
+    const vibBtn = document.getElementById('runVibrateTestBtn');
+    if (vibBtn) {
+      vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
+    }
     return;
   }
 

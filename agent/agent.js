@@ -12,12 +12,17 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-async function runCmd(cmd, timeoutMs = 4500) {
+async function runCmd(cmd, timeoutMs = 5000) {
   try {
-    const { stdout } = await execAsync(cmd, { timeout: timeoutMs });
-    return { ok: true, stdout: stdout.trim() };
+    const { stdout, stderr } = await execAsync(cmd, { timeout: timeoutMs });
+    return { ok: true, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() };
   } catch (err) {
-    return { ok: false, error: err.message, stdout: (err.stdout || '').trim() };
+    return {
+      ok: false,
+      error: err.message,
+      stdout: (err.stdout || '').trim(),
+      stderr: (err.stderr || '').trim()
+    };
   }
 }
 
@@ -173,6 +178,56 @@ function parseMemKb(memText) {
   return { totalMB, availMB, usedMB, usedPercent };
 }
 
+function parseSensors(sensorText) {
+  const items = [];
+  for (const line of String(sensorText || '').split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    if (/^\d+\)\s+/.test(t) || /Accelerometer|Gyroscope|Magnetometer|Proximity|Light|Barometer|Step|Gravity|Linear/i.test(t)) {
+      items.push(t.slice(0, 120));
+    }
+  }
+  return items.slice(0, 18);
+}
+
+function parseCameras(camText, props) {
+  const cams = [];
+  for (const line of String(camText || '').split('\n')) {
+    const t = line.trim();
+    if (/Camera\s+\d+|Facing|Sensor|Lens|Characteristics|Device\s+\d+/i.test(t)) {
+      cams.push(t.slice(0, 130));
+    }
+  }
+  const camProps = Object.entries(props)
+    .filter(([k]) => /camera/i.test(k))
+    .slice(0, 8)
+    .map(([k, v]) => `${k}=${v}`);
+
+  return {
+    lines: cams.slice(0, 14),
+    props: camProps
+  };
+}
+
+function parseDisplayInfo(wmSizeRes, wmDensityRes, dispDumpRes) {
+  const size = wmSizeRes.ok && wmSizeRes.stdout ? wmSizeRes.stdout.replace('Physical size:', '').trim() : 'No reportado';
+  const density =
+    wmDensityRes.ok && wmDensityRes.stdout
+      ? wmDensityRes.stdout.replace('Physical density:', '').trim() + ' dpi'
+      : 'No reportado';
+
+  let refreshRate = 'No reportado';
+  let panelHint = 'No reportado por servicio de pantalla';
+  if (dispDumpRes.ok && dispDumpRes.stdout) {
+    const fpsMatch = dispDumpRes.stdout.match(/fps[=:\s]+([0-9.]+)/i) || dispDumpRes.stdout.match(/([0-9]{2,3}\.[0-9]+)\s*fps/i);
+    if (fpsMatch) refreshRate = `${fpsMatch[1]} Hz`;
+    const panelMatch = dispDumpRes.stdout.match(/(oled|amoled|lcd|ips|dsi|panel)[^\n]{0,60}/i);
+    if (panelMatch) panelHint = panelMatch[0].trim();
+  }
+
+  return { size, density, refreshRate, panelHint };
+}
+
 async function inspectAdbTarget(serial = null) {
   const flag = serial ? `-s ${serial}` : '';
   const check = await runCmd(`adb ${flag} get-state`);
@@ -184,15 +239,34 @@ async function inspectAdbTarget(serial = null) {
     };
   }
 
-  const [propsRes, batRes, wmRes, memRes, verRes, dfRes, ipRes, cpuRes] = await Promise.all([
+  const [
+    propsRes,
+    batRes,
+    wmSizeRes,
+    wmDensityRes,
+    dispDumpRes,
+    memRes,
+    verRes,
+    unameRes,
+    dfRes,
+    ipRes,
+    cpuRes,
+    camRes,
+    sensorRes
+  ] = await Promise.all([
     runCmd(`adb ${flag} shell getprop`),
     runCmd(`adb ${flag} shell dumpsys battery`),
     runCmd(`adb ${flag} shell wm size`),
+    runCmd(`adb ${flag} shell wm density`),
+    runCmd(`adb ${flag} shell dumpsys display | head -n 60`),
     runCmd(`adb ${flag} shell cat /proc/meminfo`),
     runCmd(`adb ${flag} shell cat /proc/version`),
-    runCmd(`adb ${flag} shell df -h /data 2>/dev/null || adb ${flag} shell df -h`),
-    runCmd(`adb ${flag} shell ip -4 addr show 2>/dev/null | grep -E "inet " | head -n 5`),
-    runCmd(`adb ${flag} shell grep -E "Hardware|model name|Processor" /proc/cpuinfo 2>/dev/null | head -n 4`)
+    runCmd(`adb ${flag} shell uname -a`),
+    runCmd(`adb ${flag} shell "df -h /data 2>/dev/null || df -h"`),
+    runCmd(`adb ${flag} shell "ip -4 addr show 2>/dev/null | grep -E 'inet ' | head -n 5"`),
+    runCmd(`adb ${flag} shell "grep -E 'Hardware|model name|Processor|Features' /proc/cpuinfo 2>/dev/null | head -n 6"`),
+    runCmd(`adb ${flag} shell dumpsys media.camera | head -n 65`),
+    runCmd(`adb ${flag} shell dumpsys sensorservice | head -n 75`)
   ]);
 
   const props = {};
@@ -219,6 +293,9 @@ async function inspectAdbTarget(serial = null) {
     String(serial || '').includes(':5555');
 
   const mem = parseMemKb(memRes.ok ? memRes.stdout : '');
+  const display = parseDisplayInfo(wmSizeRes, wmDensityRes, dispDumpRes);
+  const cameras = parseCameras(camRes.ok ? camRes.stdout : '', props);
+  const sensors = parseSensors(sensorRes.ok ? sensorRes.stdout : '');
   const storageLines = dfRes.ok ? dfRes.stdout.split('\n').slice(1).filter(Boolean) : [];
   const primaryStorage = storageLines.find((l) => l.includes('/data')) || storageLines[0] || 'No reportado';
   const ipLines = ipRes.ok ? ipRes.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
@@ -239,7 +316,10 @@ async function inspectAdbTarget(serial = null) {
     securityPatch: props['ro.build.version.security_patch'] || 'No reportado',
     buildId: props['ro.build.display.id'] || props['ro.build.id'] || 'No reportado',
     kernelVersion: verRes.ok && verRes.stdout ? verRes.stdout : 'No reportado',
-    displaySize: wmRes.ok && wmRes.stdout ? wmRes.stdout.replace('Physical size:', '').trim() : 'No reportado',
+    unameInfo: unameRes.ok && unameRes.stdout ? unameRes.stdout : 'No reportado',
+    display,
+    cameras,
+    sensors,
     memory: mem,
     storageSummary: primaryStorage,
     networkIps: ipLines.length ? ipLines : ['No reportado'],
@@ -260,7 +340,7 @@ app.get('/api/health', async (req, res) => {
   res.json({
     online: true,
     agent: 'OMNI-CORE Local Agent',
-    version: '1.1.0',
+    version: '1.2.0',
     platform: os.platform(),
     hostname: os.hostname(),
     adbAvailable: adbCheck.ok
@@ -320,6 +400,33 @@ app.get('/api/adb/inspect', async (req, res) => {
   const serial = req.query.serial || null;
   const info = await inspectAdbTarget(serial);
   res.json({ ok: info.connected, device: info });
+});
+
+app.post('/api/adb/test-vibrate', async (req, res) => {
+  const { serial = null, durationMs = 350 } = req.body || {};
+  const ms = Math.max(100, Math.min(2000, Number(durationMs) || 350));
+  const flag = serial ? `-s ${serial}` : '';
+
+  const check = await runCmd(`adb ${flag} get-state`);
+  if (!check.ok || check.stdout !== 'device') {
+    return res.status(400).json({
+      ok: false,
+      error: 'Dispositivo ADB no conectado o depuración USB no autorizada'
+    });
+  }
+
+  const vibCmd = await runCmd(`adb ${flag} shell "cmd vibrator vibrate ${ms} 2>/dev/null || dumpsys vibrator 2>/dev/null | head -n 10"`);
+  const vibStatus = await runCmd(`adb ${flag} shell "dumpsys vibrator 2>/dev/null | grep -E 'Vibrating|mCurrentVibration|mIsVibrating|state' | head -n 8"`);
+
+  res.json({
+    ok: vibCmd.ok,
+    durationMs: ms,
+    commandOutput: vibCmd.stdout || vibCmd.stderr || 'Sin salida del comando',
+    vibratorState: vibStatus.stdout || 'No reportado por dumpsys vibrator',
+    diagnosticNote: vibCmd.ok
+      ? `Se envió pulso de prueba de ${ms} ms. Verifica si sentiste vibración física en el equipo.`
+      : 'El dispositivo o ROM rechazó o no expuso el comando de vibración por ADB.'
+  });
 });
 
 app.listen(PORT, '127.0.0.1', () => {
