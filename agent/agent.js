@@ -12,7 +12,7 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-async function runCmd(cmd, timeoutMs = 4000) {
+async function runCmd(cmd, timeoutMs = 4500) {
   try {
     const { stdout } = await execAsync(cmd, { timeout: timeoutMs });
     return { ok: true, stdout: stdout.trim() };
@@ -42,21 +42,21 @@ async function getPcTelemetry() {
 
   return {
     deviceType: 'pc',
-    name: os.hostname(),
-    platform: os.platform(),
-    arch: os.arch(),
+    name: os.hostname() || 'No reportado',
+    platform: os.platform() || 'No reportado',
+    arch: os.arch() || 'No reportado',
     uptimeSec: os.uptime(),
     os: {
-      distro: osInfo.distro || os.type(),
-      release: osInfo.release || os.release(),
-      kernel: osInfo.kernel || os.release(),
-      build: osInfo.build || ''
+      distro: osInfo.distro || os.type() || 'No reportado',
+      release: osInfo.release || os.release() || 'No reportado',
+      kernel: osInfo.kernel || os.release() || 'No reportado',
+      build: osInfo.build || 'No reportado'
     },
     cpu: {
-      manufacturer: cpu.manufacturer || 'Desconocido',
-      brand: cpu.brand || 'Procesador',
-      cores: cpu.cores || os.cpus().length,
-      physicalCores: cpu.physicalCores || cpu.cores || os.cpus().length,
+      manufacturer: cpu.manufacturer || 'No reportado',
+      brand: cpu.brand || 'No reportado',
+      cores: cpu.cores || os.cpus().length || null,
+      physicalCores: cpu.physicalCores || cpu.cores || os.cpus().length || null,
       speedGHz: cpu.speed || null,
       loadPercent: typeof cpuLoad.currentLoad === 'number' ? Number(cpuLoad.currentLoad.toFixed(1)) : null,
       tempC: typeof cpuTemp.main === 'number' && cpuTemp.main > 0 ? Number(cpuTemp.main.toFixed(1)) : null
@@ -77,9 +77,9 @@ async function getPcTelemetry() {
       designedCapacity: battery.designedCapacity || null
     },
     storage: diskLayout.map((d) => ({
-      device: d.device || d.name,
-      type: d.type || 'Disco',
-      interfaceType: d.interfaceType || '',
+      device: d.device || d.name || 'No reportado',
+      type: d.type || 'No reportado',
+      interfaceType: d.interfaceType || 'No reportado',
       sizeGB: d.size ? Number((d.size / 1073741824).toFixed(1)) : null,
       smartStatus: d.smartStatus || 'No reportado',
       temperatureC: typeof d.temperature === 'number' && d.temperature > 0 ? d.temperature : null
@@ -91,14 +91,14 @@ async function getPcTelemetry() {
       sizeGB: f.size ? Number((f.size / 1073741824).toFixed(1)) : null
     })),
     gpu: (graphics.controllers || []).map((g) => ({
-      model: g.model || 'GPU',
-      vendor: g.vendor || '',
+      model: g.model || 'No reportado',
+      vendor: g.vendor || 'No reportado',
       vramMB: g.vram || null
     })),
     network: {
-      iface: activeNet.iface || 'N/A',
-      ip4: activeNet.ip4 || 'N/A',
-      mac: activeNet.mac || 'N/A',
+      iface: activeNet.iface || 'No reportado',
+      ip4: activeNet.ip4 || 'No reportado',
+      mac: activeNet.mac || 'No reportado',
       speedMbps: activeNet.speed || null
     }
   };
@@ -130,7 +130,7 @@ async function detectUsbDevices() {
     }
   } else if (platform === 'win32') {
     const res = await runCmd(
-      'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 30 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
+      'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 40 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
     );
     if (res.ok && res.stdout) {
       try {
@@ -160,18 +160,39 @@ async function detectUsbDevices() {
   return usbDevices;
 }
 
+function parseMemKb(memText) {
+  const map = {};
+  for (const line of String(memText || '').split('\n')) {
+    const m = line.match(/^([A-Za-z0-9_()]+):\s+(\d+)\s*kB/i);
+    if (m) map[m[1]] = Number(m[2]);
+  }
+  const totalMB = map.MemTotal ? Number((map.MemTotal / 1024).toFixed(0)) : null;
+  const availMB = map.MemAvailable ? Number((map.MemAvailable / 1024).toFixed(0)) : null;
+  const usedMB = totalMB != null && availMB != null ? Math.max(0, totalMB - availMB) : null;
+  const usedPercent = totalMB && usedMB != null ? Number(((usedMB / totalMB) * 100).toFixed(1)) : null;
+  return { totalMB, availMB, usedMB, usedPercent };
+}
+
 async function inspectAdbTarget(serial = null) {
   const flag = serial ? `-s ${serial}` : '';
   const check = await runCmd(`adb ${flag} get-state`);
   if (!check.ok || check.stdout !== 'device') {
-    return { connected: false, error: check.error || 'Dispositivo ADB no listo o no autorizado' };
+    return {
+      connected: false,
+      serial: serial || null,
+      error: check.error || 'Dispositivo ADB no conectado o depuración USB no autorizada'
+    };
   }
 
-  const [propsRes, batRes, wmRes, memRes] = await Promise.all([
+  const [propsRes, batRes, wmRes, memRes, verRes, dfRes, ipRes, cpuRes] = await Promise.all([
     runCmd(`adb ${flag} shell getprop`),
     runCmd(`adb ${flag} shell dumpsys battery`),
     runCmd(`adb ${flag} shell wm size`),
-    runCmd(`adb ${flag} shell cat /proc/meminfo | head -n 3`)
+    runCmd(`adb ${flag} shell cat /proc/meminfo`),
+    runCmd(`adb ${flag} shell cat /proc/version`),
+    runCmd(`adb ${flag} shell df -h /data 2>/dev/null || adb ${flag} shell df -h`),
+    runCmd(`adb ${flag} shell ip -4 addr show 2>/dev/null | grep -E "inet " | head -n 5`),
+    runCmd(`adb ${flag} shell grep -E "Hardware|model name|Processor" /proc/cpuinfo 2>/dev/null | head -n 4`)
   ]);
 
   const props = {};
@@ -182,14 +203,12 @@ async function inspectAdbTarget(serial = null) {
     }
   }
 
-  const battery = {};
+  const batteryRaw = {};
   if (batRes.ok) {
     for (const line of batRes.stdout.split('\n')) {
       const idx = line.indexOf(':');
       if (idx > -1) {
-        const k = line.slice(0, idx).trim();
-        const v = line.slice(idx + 1).trim();
-        battery[k] = v;
+        batteryRaw[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
       }
     }
   }
@@ -199,26 +218,40 @@ async function inspectAdbTarget(serial = null) {
     Boolean(props['ro.product.tv.model']) ||
     String(serial || '').includes(':5555');
 
+  const mem = parseMemKb(memRes.ok ? memRes.stdout : '');
+  const storageLines = dfRes.ok ? dfRes.stdout.split('\n').slice(1).filter(Boolean) : [];
+  const primaryStorage = storageLines.find((l) => l.includes('/data')) || storageLines[0] || 'No reportado';
+  const ipLines = ipRes.ok ? ipRes.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
+
   return {
     connected: true,
-    serial: serial || 'default',
+    serial: serial || 'usb-default',
     deviceType: isTv ? 'tv' : 'android',
-    model: props['ro.product.model'] || props['ro.product.vendor.model'] || 'Android Device',
-    manufacturer: props['ro.product.manufacturer'] || 'Desconocido',
-    brand: props['ro.product.brand'] || '',
-    androidVersion: props['ro.build.version.release'] || 'N/A',
-    sdk: props['ro.build.version.sdk'] || 'N/A',
-    kernel: props['ro.kernel.version'] || '',
-    displaySize: wmRes.ok ? wmRes.stdout.replace('Physical size:', '').trim() : 'N/A',
+    model: props['ro.product.model'] || props['ro.product.vendor.model'] || 'No reportado',
+    deviceCodename: props['ro.product.device'] || 'No reportado',
+    manufacturer: props['ro.product.manufacturer'] || 'No reportado',
+    brand: props['ro.product.brand'] || 'No reportado',
+    hardwarePlatform: props['ro.hardware'] || props['ro.board.platform'] || 'No reportado',
+    abi: props['ro.product.cpu.abi'] || 'No reportado',
+    cpuInfo: cpuRes.ok && cpuRes.stdout ? cpuRes.stdout.replace(/\n+/g, ' | ') : 'No reportado por /proc/cpuinfo',
+    androidVersion: props['ro.build.version.release'] || 'No reportado',
+    sdk: props['ro.build.version.sdk'] || 'No reportado',
+    securityPatch: props['ro.build.version.security_patch'] || 'No reportado',
+    buildId: props['ro.build.display.id'] || props['ro.build.id'] || 'No reportado',
+    kernelVersion: verRes.ok && verRes.stdout ? verRes.stdout : 'No reportado',
+    displaySize: wmRes.ok && wmRes.stdout ? wmRes.stdout.replace('Physical size:', '').trim() : 'No reportado',
+    memory: mem,
+    storageSummary: primaryStorage,
+    networkIps: ipLines.length ? ipLines : ['No reportado'],
     battery: {
-      level: battery.level ? Number(battery.level) : null,
-      healthCode: battery.health ? Number(battery.health) : null,
-      voltageMv: battery.voltage ? Number(battery.voltage) : null,
-      tempTenthsC: battery.temperature ? Number(battery.temperature) : null,
-      tempC: battery.temperature ? Number((Number(battery.temperature) / 10).toFixed(1)) : null,
-      statusCode: battery.status ? Number(battery.status) : null
-    },
-    meminfoRaw: memRes.ok ? memRes.stdout : ''
+      present: batteryRaw.present != null ? batteryRaw.present === 'true' : null,
+      level: batteryRaw.level != null ? Number(batteryRaw.level) : null,
+      statusCode: batteryRaw.status != null ? Number(batteryRaw.status) : null,
+      healthCode: batteryRaw.health != null ? Number(batteryRaw.health) : null,
+      voltageMv: batteryRaw.voltage != null ? Number(batteryRaw.voltage) : null,
+      tempC: batteryRaw.temperature != null ? Number((Number(batteryRaw.temperature) / 10).toFixed(1)) : null,
+      technology: batteryRaw.technology || 'No reportado'
+    }
   };
 }
 
@@ -227,7 +260,7 @@ app.get('/api/health', async (req, res) => {
   res.json({
     online: true,
     agent: 'OMNI-CORE Local Agent',
-    version: '1.0.0',
+    version: '1.1.0',
     platform: os.platform(),
     hostname: os.hostname(),
     adbAvailable: adbCheck.ok
@@ -280,7 +313,7 @@ app.post('/api/adb/connect-ip', async (req, res) => {
   const conn = await runCmd(`adb connect ${target}`);
   if (!conn.ok) return res.status(400).json({ ok: false, error: conn.error, output: conn.stdout });
   const info = await inspectAdbTarget(target);
-  res.json({ ok: true, target, output: conn.stdout, device: info });
+  res.json({ ok: info.connected, target, output: conn.stdout, device: info });
 });
 
 app.get('/api/adb/inspect', async (req, res) => {
