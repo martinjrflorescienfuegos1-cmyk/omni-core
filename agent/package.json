@@ -1,0 +1,14 @@
+{
+  "name": "omni-core-agent",
+  "version": "1.0.0",
+  "description": "Agente local multiplataforma para telemetría de PC, USB, Android y Smart TV",
+  "main": "agent.js",
+  "scripts": {
+    "start": "node agent.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "systeminformation": "^5.23.6"
+  }
+}

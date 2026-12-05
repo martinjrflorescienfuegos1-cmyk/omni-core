@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OMNI-CORE | Telemetría y Diagnóstico Multi-Dispositivo</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-badge">OC</div>
+        <div>
+          <h1>OMNI-CORE</h1>
+          <span>Diagnostic &amp; Telemetry Hub</span>
+        </div>
+      </div>
+
+      <div class="mode-box">
+        <div class="mode-row">
+          <span class="dot" id="modeDot"></span>
+          <strong id="modeTitle">Modo Simulación / Web</strong>
+        </div>
+        <p id="modeDesc">Activo sin agente local. Puedes probar todo o activar lectura real.</p>
+        <div class="mode-actions">
+          <button class="btn btn-sm btn-accent" id="openAgentModalBtn">Agente Local</button>
+          <button class="btn btn-sm btn-ghost" id="recheckAgentBtn">Reintentar</button>
+        </div>
+      </div>
+
+      <nav class="nav-group">
+        <div class="nav-label">Dispositivos</div>
+        <button class="nav-item active" data-device="pc">
+          <span class="nav-ico">PC</span>
+          <span>Esta Computadora</span>
+        </button>
+        <button class="nav-item" data-device="android">
+          <span class="nav-ico">AD</span>
+          <span>Android (ADB)</span>
+        </button>
+        <button class="nav-item" data-device="switch">
+          <span class="nav-ico">SW</span>
+          <span>Nintendo Switch (USB)</span>
+        </button>
+        <button class="nav-item" data-device="tv">
+          <span class="nav-ico">TV</span>
+          <span>Smart TV (ADB IP)</span>
+        </button>
+        <button class="nav-item" data-device="ios">
+          <span class="nav-ico">iO</span>
+          <span>iPhone (Fase 2)</span>
+        </button>
+      </nav>
+
+      <nav class="nav-group">
+        <div class="nav-label">Herramientas</div>
+        <button class="nav-item" data-action="scan-all">
+          <span class="nav-ico">SC</span>
+          <span>Escanear Puertos / Red</span>
+        </button>
+        <button class="nav-item" data-action="report">
+          <span class="nav-ico">RP</span>
+          <span>Reporte Técnico &amp; QR</span>
+        </button>
+      </nav>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" id="menuToggleBtn" aria-label="Menú">☰</button>
+          <div>
+            <h2 id="deviceHeading">Esta Computadora</h2>
+            <p class="subtitle" id="deviceSubheading">Telemetría del sistema, energía, hardware y diagnóstico predictivo</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary" id="analyzeBtn">Analizar Esta Computadora</button>
+        </div>
+      </header>
+
+      <section class="hero-card" id="heroCard"></section>
+
+      <div class="tabs-bar" id="tabsBar">
+        <button class="tab-btn active" data-tab="panel">Panel</button>
+        <button class="tab-btn" data-tab="hardware">Hardware</button>
+        <button class="tab-btn" data-tab="system">Sistema</button>
+        <button class="tab-btn" data-tab="battery">Batería</button>
+        <button class="tab-btn" data-tab="network">Red</button>
+        <button class="tab-btn" data-tab="diagnostics">Diagnóstico y Piezas</button>
+      </div>
+
+      <section class="tab-view" id="tabView"></section>
+      <section class="connect-bar" id="connectBar"></section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop hidden" id="agentModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Agente Local OMNI-CORE (Opcional)</h3>
+        <button class="close-btn" id="closeAgentModalBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p>
+          El navegador bloquea por seguridad el acceso directo a sensores internos del sistema,
+          puertos USB y comandos <code>adb</code>. Para ver datos reales de tu PC, Switch, Android o Smart TV,
+          puedes ejecutar el agente local ligero en <code>http://127.0.0.1:3000</code>. Si no lo usas,
+          el sistema funciona en <strong>Modo Simulación / Web</strong> sin instalar nada.
+        </p>
+
+        <div class="steps-box">
+          <h4>1. Cómo activarlo (carpeta <code>agent/</code>)</h4>
+          <ol>
+            <li>Abre la carpeta <code>agent</code> del proyecto.</li>
+            <li>En Linux ejecuta <code>./iniciar-linux.sh</code> o en Windows doble clic en <code>iniciar-windows.bat</code>.</li>
+            <li>Espera a que inicie en el puerto <code>3000</code> y pulsa <strong>Reintentar</strong>.</li>
+          </ol>
+
+          <h4>2. Cómo detenerlo y desinstalarlo por completo</h4>
+          <p>
+            Cierra la terminal/consola o presiona <code>Ctrl + C</code> para detenerlo y borra la carpeta
+            <code>agent</code>. No modifica archivos críticos del sistema operativo.
+          </p>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn btn-accent" id="downloadAgentGuideBtn">Descargar Guía (.txt)</button>
+          <button class="btn btn-ghost" id="continueSimBtn">Seguir en Modo Simulación</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="reportModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Reporte Técnico de Diagnóstico</h3>
+        <button class="close-btn" id="closeReportModalBtn">✕</button>
+      </div>
+      <div class="modal-body" id="reportContent"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
