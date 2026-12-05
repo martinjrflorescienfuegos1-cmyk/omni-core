@@ -5,66 +5,14 @@ const state = {
   agentInfo: null,
   device: 'pc',
   tab: 'panel',
-  scanResult: null,
-  profiles: {
-    pc: {
-      deviceType: 'pc',
-      name: 'Workstation-Node-01',
-      platform: 'linux',
-      arch: 'x64',
-      uptimeSec: 18420,
-      os: { distro: 'Linux / Multiplataforma', release: 'LTS', kernel: '6.x-generic', build: 'SIM-WEB' },
-      cpu: { manufacturer: 'AMD', brand: 'Ryzen 5 / Equivale a PC de prueba', cores: 8, physicalCores: 4, speedGHz: 3.4, loadPercent: 34.2, tempC: 54.0 },
-      memory: { totalGB: 8.0, usedGB: 5.1, freeGB: 2.9, usedPercent: 63.8 },
-      battery: { hasBattery: true, percent: 82, isCharging: false, voltage: 11.4, cycleCount: 215, maxCapacity: 41200, designedCapacity: 46000 },
-      storage: [{ device: '/dev/nvme0n1', type: 'SSD / NVMe', interfaceType: 'PCIe', sizeGB: 256.0, smartStatus: 'OK', temperatureC: 39 }],
-      filesystems: [{ mount: '/', fs: 'ext4', usePercent: 61.5, sizeGB: 250.0 }],
-      gpu: [{ model: 'Integrated / Discrete Graphics', vendor: 'GPU', vramMB: 2048 }],
-      network: { iface: 'wlan0 / eth0', ip4: '192.168.1.42', mac: '00:1A:2B:3C:4D:5E', speedMbps: 433 }
-    },
-    android: {
-      connected: true,
-      serial: 'ADB-USB-001',
-      deviceType: 'android',
-      model: 'POCO M5s / Android Target',
-      manufacturer: 'Xiaomi',
-      brand: 'POCO',
-      androidVersion: '13',
-      sdk: '33',
-      kernel: '4.19.191-perf',
-      displaySize: '1080x2400',
-      battery: { level: 74, healthCode: 2, voltageMv: 3980, tempC: 33.4, statusCode: 3 },
-      meminfoRaw: 'MemTotal: 6144000 kB\nMemFree: 1420000 kB'
-    },
-    switch: {
-      connected: true,
-      vid: '057e',
-      pid: '2000',
-      label: 'Nintendo Switch (VID 057e:2000)',
-      mode: 'Modo Consola / USB-C',
-      batteryHealth: 'Estable (88%)',
-      railStatus: 'USB PD 5V/15V nominal',
-      storageHint: 'microSD / eMMC verificable vía agente'
-    },
-    tv: {
-      connected: true,
-      serial: '192.168.1.120:5555',
-      deviceType: 'tv',
-      model: 'Smart TV / Android TV 4K',
-      manufacturer: 'Generic TV OEM',
-      brand: 'SmartDisplay',
-      androidVersion: '11',
-      sdk: '30',
-      kernel: '4.19.x-tv',
-      displaySize: '3840x2160',
-      battery: { level: null, tempC: 46.0 },
-      meminfoRaw: 'MemTotal: 2048000 kB\nMemFree: 512000 kB'
-    },
-    ios: {
-      connected: false,
-      phase: 'Fase 2 (Planificada)',
-      notes: 'Requiere puente libimobiledevice / usbmuxd y perfiles dedicados en iteración posterior.'
-    }
+  knownSerials: new Set(),
+  pendingPrompt: null,
+  devices: {
+    pc: { connected: false, data: null },
+    android: { connected: false, serial: null, data: null },
+    switch: { connected: false, vid: null, pid: null, data: null },
+    tv: { connected: false, serial: null, data: null },
+    ios: { connected: false, phase: 'Fase 2', data: null }
   }
 };
 
@@ -79,96 +27,175 @@ function getSvgArt(type) {
   return map[type] || map.pc;
 }
 
-function buildDiagnostics(deviceKey, payload) {
-  const issues = [];
-
-  if (deviceKey === 'pc') {
-    const cpuTemp = payload.cpu?.tempC;
-    const ramPct = payload.memory?.usedPercent;
-    const bat = payload.battery || {};
-    if (cpuTemp && cpuTemp >= 82) {
-      issues.push({
-        severity: 'Alta',
-        title: 'Temperatura de CPU elevada',
-        detail: `Lectura actual de ${cpuTemp}°C. Revisar disipación, pasta/pad térmico o obstrucción de flujo de aire.`,
-        part: 'Pasta térmica / Pad térmico / Limpieza de disipador'
-      });
-    }
-    if (ramPct && ramPct >= 85) {
-      issues.push({
-        severity: 'Media',
-        title: 'Alta presión de memoria RAM',
-        detail: `Uso de RAM al ${ramPct}%. Puede provocar lentitud en multitarea o compilación.`,
-        part: 'Módulo RAM SO-DIMM / DIMM o ajuste de carga activa'
-      });
-    }
-    if (bat.hasBattery && bat.cycleCount && bat.cycleCount >= 500) {
-      issues.push({
-        severity: 'Media',
-        title: 'Desgaste por ciclos de batería',
-        detail: `Se reportan ${bat.cycleCount} ciclos aproximados.`,
-        part: 'Batería interna de reemplazo compatible con el modelo'
-      });
-    }
-  } else if (deviceKey === 'android' || deviceKey === 'tv') {
-    const temp = payload.battery?.tempC;
-    const level = payload.battery?.level;
-    if (temp && temp >= 42) {
-      issues.push({
-        severity: 'Alta',
-        title: 'Temperatura térmica por encima del rango óptimo',
-        detail: `Sensor térmico en ${temp}°C.`,
-        part: 'Revisión de módulo térmico / carga / disipación'
-      });
-    }
-    if (typeof level === 'number' && level <= 15) {
-      issues.push({
-        severity: 'Media',
-        title: 'Nivel de carga bajo',
-        detail: `Batería al ${level}%. Conectar cargador estable para pruebas completas.`,
-        part: 'Cable USB de datos/carga o puerto de carga'
-      });
-    }
-  } else if (deviceKey === 'switch') {
-    issues.push({
-      severity: 'Preventiva',
-      title: 'Verificación de puerto USB-C y circuito de carga',
-      detail: `Dispositivo identificado como ${payload.label || 'Nintendo Switch'}.`,
-      part: 'Puerto USB-C / Controlador de carga M92T36 / Batería (si aplica)'
-    });
-  } else if (deviceKey === 'ios') {
-    issues.push({
-      severity: 'Planificada',
-      title: 'Módulo iOS en Fase 2',
-      detail: 'La arquitectura contempla detección iOS en una etapa posterior.',
-      part: 'Sin diagnóstico activo en Fase 1'
-    });
+function ensureDetectBanner() {
+  let banner = document.getElementById('autoDetectBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'autoDetectBanner';
+    banner.className = 'connect-bar hidden';
+    banner.style.borderColor = '#22c55e';
+    const main = document.querySelector('.main-content');
+    main.insertBefore(banner, document.getElementById('heroCard'));
   }
-
-  if (!issues.length) {
-    issues.push({
-      severity: 'Óptima',
-      title: 'Sin fallas críticas detectadas en esta muestra',
-      detail: 'Los parámetros consultados se mantienen dentro de rangos operativos normales.',
-      part: 'No se requiere reemplazo inmediato'
-    });
-  }
-
-  return issues;
+  return banner;
 }
 
-async function checkAgent() {
+function showDetectedPrompt(item) {
+  state.pendingPrompt = item;
+  const banner = ensureDetectBanner();
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <strong style="color:#86efac;">Dispositivo detectado: ${item.label}</strong>
+    <span class="subtitle">¿Quieres analizarlo ahora?</span>
+    <button class="btn btn-primary btn-sm" id="acceptAnalyzeDetectedBtn">Sí, analizar</button>
+    <button class="btn btn-ghost btn-sm" id="dismissDetectedBtn">Ignorar</button>
+  `;
+
+  document.getElementById('acceptAnalyzeDetectedBtn').onclick = async () => {
+    const target = state.pendingPrompt;
+    banner.classList.add('hidden');
+    state.pendingPrompt = null;
+    if (!target) return;
+    state.device = target.deviceKey;
+    syncNav();
+    if (target.deviceKey === 'android' || target.deviceKey === 'tv') {
+      await inspectAdbDevice(target.serial, target.deviceKey);
+    } else if (target.deviceKey === 'switch') {
+      state.devices.switch = { connected: true, vid: target.vid, pid: target.pid, data: target };
+      renderAll();
+    } else {
+      await analyzePc();
+    }
+  };
+
+  document.getElementById('dismissDetectedBtn').onclick = () => {
+    banner.classList.add('hidden');
+    state.pendingPrompt = null;
+  };
+}
+
+async function pollAgentAndDevices() {
   try {
-    const res = await fetch(`${AGENT_URL}/api/health`, { signal: AbortSignal.timeout(1500) });
-    if (!res.ok) throw new Error('Offline');
-    const data = await res.json();
-    state.agentOnline = Boolean(data.online);
-    state.agentInfo = data;
+    const hRes = await fetch(`${AGENT_URL}/api/health`, { signal: AbortSignal.timeout(1500) });
+    if (!hRes.ok) throw new Error('Offline');
+    const hData = await hRes.json();
+    state.agentOnline = Boolean(hData.online);
+    state.agentInfo = hData;
   } catch (_) {
     state.agentOnline = false;
     state.agentInfo = null;
+    state.devices.android.connected = false;
+    state.devices.switch.connected = false;
+    state.devices.tv.connected = false;
+    renderModeStatus();
+    renderHero();
+    renderTab();
+    return;
   }
+
   renderModeStatus();
+
+  try {
+    const sRes = await fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(2500) });
+    const sJson = await sRes.json();
+    if (!sJson.ok) return;
+
+    const currentIds = new Set();
+    const detectedList = [];
+
+    const sw = (sJson.usb || []).find((u) => u.category === 'switch');
+    if (sw) {
+      const id = `usb:${sw.vid}:${sw.pid}`;
+      currentIds.add(id);
+      state.devices.switch = { connected: true, vid: sw.vid, pid: sw.pid, data: sw };
+      detectedList.push({ id, deviceKey: 'switch', label: sw.label, vid: sw.vid, pid: sw.pid });
+    } else {
+      state.devices.switch = { connected: false, vid: null, pid: null, data: null };
+    }
+
+    const adbList = sJson.adbDevices || [];
+    const activeAdb = adbList[0] || null;
+    if (activeAdb) {
+      const isTv = String(activeAdb.serial).includes(':5555');
+      const key = isTv ? 'tv' : 'android';
+      const id = `adb:${activeAdb.serial}`;
+      currentIds.add(id);
+      if (!state.devices[key].connected || state.devices[key].serial !== activeAdb.serial) {
+        state.devices[key] = { connected: true, serial: activeAdb.serial, data: state.devices[key].data };
+      }
+      detectedList.push({
+        id,
+        deviceKey: key,
+        label: `${isTv ? 'Smart TV ADB' : 'Android ADB'} (${activeAdb.serial})`,
+        serial: activeAdb.serial
+      });
+    } else {
+      state.devices.android = { connected: false, serial: null, data: null };
+      state.devices.tv = { connected: false, serial: null, data: null };
+    }
+
+    for (const item of detectedList) {
+      if (!state.knownSerials.has(item.id)) {
+        state.knownSerials.add(item.id);
+        showDetectedPrompt(item);
+        break;
+      }
+    }
+
+    for (const oldId of Array.from(state.knownSerials)) {
+      if (!currentIds.has(oldId)) {
+        state.knownSerials.delete(oldId);
+      }
+    }
+
+    renderHero();
+    renderTab();
+  } catch (_) {}
+}
+
+async function analyzePc() {
+  const msg = document.getElementById('connectStatusMsg');
+  if (!state.agentOnline) {
+    if (msg) msg.textContent = 'Agente local no conectado en 127.0.0.1:3000. Inicia el agente para leer tu PC.';
+    await pollAgentAndDevices();
+    return;
+  }
+  if (msg) msg.textContent = 'Leyendo hardware real de esta computadora...';
+  try {
+    const res = await fetch(`${AGENT_URL}/api/pc`);
+    const json = await res.json();
+    if (json.ok && json.data) {
+      state.devices.pc = { connected: true, data: json.data };
+      if (msg) msg.textContent = `Lectura completada: ${json.data.name}`;
+    }
+  } catch (e) {
+    if (msg) msg.textContent = `Error al leer PC: ${e.message}`;
+  }
+  renderAll();
+}
+
+async function inspectAdbDevice(serial, deviceKey = 'android') {
+  const msg = document.getElementById('connectStatusMsg');
+  if (!state.agentOnline) {
+    if (msg) msg.textContent = 'Agente local inactivo.';
+    return;
+  }
+  const q = serial ? `?serial=${encodeURIComponent(serial)}` : '';
+  try {
+    const res = await fetch(`${AGENT_URL}/api/adb/inspect${q}`);
+    const json = await res.json();
+    if (json.ok && json.device?.connected) {
+      const key = json.device.deviceType === 'tv' ? 'tv' : deviceKey;
+      state.devices[key] = { connected: true, serial: json.device.serial, data: json.device };
+      if (msg) msg.textContent = `Dispositivo conectado: ${json.device.model}`;
+    } else {
+      state.devices[deviceKey] = { connected: false, serial: null, data: null };
+      if (msg) msg.textContent = 'No hay dispositivo ADB autorizado/conectado.';
+    }
+  } catch (e) {
+    if (msg) msg.textContent = `Error ADB: ${e.message}`;
+  }
+  renderAll();
 }
 
 function renderModeStatus() {
@@ -179,81 +206,54 @@ function renderModeStatus() {
   if (state.agentOnline) {
     dot.classList.add('live');
     title.textContent = 'Agente Local Activo';
-    desc.textContent = `${state.agentInfo?.hostname || 'Equipo local'} (${state.agentInfo?.platform || ''}) en vivo.`;
+    desc.textContent = `${state.agentInfo?.hostname || 'PC local'} (${state.agentInfo?.platform || ''}) conectado.`;
   } else {
     dot.classList.remove('live');
-    title.textContent = 'Modo Simulación / Web';
-    desc.textContent = 'Activo sin agente local. Puedes probar todo o activar lectura real.';
+    title.textContent = 'Agente Local Desconectado';
+    desc.textContent = 'Sin conexión a 127.0.0.1:3000. Inicia el agente para detectar hardware real.';
   }
-}
-
-async function analyzeCurrentDevice() {
-  if (state.device === 'pc' && state.agentOnline) {
-    try {
-      const res = await fetch(`${AGENT_URL}/api/pc`);
-      const json = await res.json();
-      if (json.ok && json.data) {
-        state.profiles.pc = json.data;
-      }
-    } catch (_) {}
-  } else if ((state.device === 'android' || state.device === 'tv') && state.agentOnline) {
-    try {
-      const res = await fetch(`${AGENT_URL}/api/adb/inspect`);
-      const json = await res.json();
-      if (json.ok && json.device?.connected) {
-        if (json.device.deviceType === 'tv') state.profiles.tv = json.device;
-        else state.profiles.android = json.device;
-      }
-    } catch (_) {}
-  } else if (state.agentOnline) {
-    try {
-      const res = await fetch(`${AGENT_URL}/api/scan`);
-      const json = await res.json();
-      if (json.ok) state.scanResult = json;
-    } catch (_) {}
-  }
-
-  renderAll();
 }
 
 function renderHero() {
   const hero = document.getElementById('heroCard');
-  const headings = {
-    pc: ['Esta Computadora', 'Autodiagnóstico de CPU, RAM, almacenamiento, energía y red'],
-    android: ['Android (ADB)', 'Inspección de propiedades, batería, pantalla y memoria vía ADB'],
-    switch: ['Nintendo Switch (USB)', 'Detección USB VID/PID y revisión de energía/almacenamiento'],
-    tv: ['Smart TV (ADB IP)', 'Conexión por red IP:5555 para equipos Android TV / Smart TV'],
-    ios: ['iPhone (Fase 2)', 'Módulo reservado para expansión posterior']
+  const meta = {
+    pc: ['Esta Computadora', 'Lectura real de CPU, RAM, discos, batería y red vía agente local'],
+    android: ['Android (ADB)', 'Solo muestra datos si hay un teléfono Android conectado y autorizado por ADB'],
+    switch: ['Nintendo Switch (USB)', 'Solo detecta si hay consola conectada por USB (VID 057e)'],
+    tv: ['Smart TV (ADB IP)', 'Conexión por red IP:5555 a un equipo Android TV / Smart TV real'],
+    ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
   };
-
-  const [title, sub] = headings[state.device] || headings.pc;
+  const [title, sub] = meta[state.device] || meta.pc;
   document.getElementById('deviceHeading').textContent = title;
   document.getElementById('deviceSubheading').textContent = sub;
 
-  const data = state.profiles[state.device];
-  const sourceBadge = state.agentOnline && state.device !== 'ios'
-    ? `<span class="badge ok">Fuente: Agente Local (Real)</span>`
-    : `<span class="badge warn">Fuente: Perfil Web / Simulación</span>`;
+  const cur = state.devices[state.device];
+  const statusBadge = cur.connected
+    ? `<span class="badge ok">Conectado</span>`
+    : `<span class="badge warn">No conectado</span>`;
+
+  const displayName = cur.connected
+    ? (cur.data?.name || cur.data?.model || cur.data?.label || title)
+    : `Sin ${title} conectado`;
 
   hero.innerHTML = `
     <div class="hero-visual">${getSvgArt(state.device)}</div>
     <div class="hero-meta">
-      <h3>${data.name || data.model || data.label || title}</h3>
+      <h3>${displayName}</h3>
       <p>${sub}</p>
       <div class="badges">
-        ${sourceBadge}
-        <span class="badge">Pestaña: ${state.tab.toUpperCase()}</span>
+        ${statusBadge}
+        <span class="badge">${state.agentOnline ? 'Agente OK' : 'Agente OFF'}</span>
       </div>
     </div>
     <div>
-      <button class="btn btn-accent" id="heroDiagBtn">Ver Diagnóstico</button>
+      <button class="btn btn-accent" id="heroActionBtn">${state.device === 'pc' ? 'Analizar PC' : 'Actualizar'}</button>
     </div>
   `;
 
-  document.getElementById('heroDiagBtn').onclick = () => {
-    state.tab = 'diagnostics';
-    syncTabs();
-    renderTab();
+  document.getElementById('heroActionBtn').onclick = () => {
+    if (state.device === 'pc') analyzePc();
+    else pollAgentAndDevices();
   };
 }
 
@@ -265,200 +265,128 @@ function kvRows(pairs) {
 
 function renderTab() {
   const container = document.getElementById('tabView');
-  const d = state.profiles[state.device];
+  const cur = state.devices[state.device];
 
-  if (state.tab === 'diagnostics') {
-    const items = buildDiagnostics(state.device, d);
+  if (!cur.connected || !cur.data) {
     container.innerHTML = `
       <div class="card">
-        <div class="card-title">Motor de Diagnóstico y Recomendación de Piezas</div>
-        ${items
-          .map(
-            (it) => `
-          <div class="diag-item">
-            <h4>[${it.severity}] ${it.title}</h4>
-            <p>${it.detail}</p>
-            <p style="margin-top:6px;color:#86efac;"><strong>Revisión / Pieza sugerida:</strong> ${it.part}</p>
-          </div>`
-          )
-          .join('')}
+        <div class="card-title">Sin dispositivo conectado</div>
+        <p class="subtitle">
+          ${
+            state.agentOnline
+              ? 'No se detecta ningún dispositivo activo en este módulo. Conecta el equipo y espera la detección automática o pulsa analizar.'
+              : 'El agente local no está respondiendo en http://127.0.0.1:3000. Ejecuta iniciar-linux.sh dentro de agent/ y pulsa Reintentar.'
+          }
+        </p>
       </div>
     `;
     return;
   }
 
   if (state.device === 'pc') {
-    const cpuLoad = d.cpu?.loadPercent ?? 0;
-    const ramPct = d.memory?.usedPercent ?? 0;
-    const batPct = d.battery?.percent ?? 0;
-
+    const d = cur.data;
     if (state.tab === 'panel') {
       container.innerHTML = `
         <div class="grid-3">
           <div class="card">
-            <div class="card-title">CPU (${d.cpu?.brand || 'Procesador'})</div>
-            <div class="stat-big">${cpuLoad}%</div>
-            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, cpuLoad)}%"></div></div>
-            <p class="subtitle">Núcleos: ${d.cpu?.cores ?? 'N/D'} | Temp: ${d.cpu?.tempC ? d.cpu.tempC + '°C' : 'N/D'}</p>
+            <div class="card-title">CPU (${d.cpu?.brand || 'CPU'})</div>
+            <div class="stat-big">${d.cpu?.loadPercent ?? 'N/D'}%</div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, d.cpu?.loadPercent || 0)}%"></div></div>
+            <p class="subtitle">Núcleos: ${d.cpu?.cores ?? 'N/D'} | Temp: ${d.cpu?.tempC != null ? d.cpu.tempC + '°C' : 'N/D'}</p>
           </div>
           <div class="card">
             <div class="card-title">Memoria RAM</div>
-            <div class="stat-big">${ramPct}%</div>
-            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, ramPct)}%"></div></div>
-            <p class="subtitle">${d.memory?.usedGB ?? 'N/D'} GB usados de ${d.memory?.totalGB ?? 'N/D'} GB</p>
+            <div class="stat-big">${d.memory?.usedPercent ?? 'N/D'}%</div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, d.memory?.usedPercent || 0)}%"></div></div>
+            <p class="subtitle">${d.memory?.usedGB ?? 'N/D'} GB / ${d.memory?.totalGB ?? 'N/D'} GB</p>
           </div>
           <div class="card">
-            <div class="card-title">Batería / Energía</div>
-            <div class="stat-big">${d.battery?.hasBattery ? batPct + '%' : 'AC / Sin batería'}</div>
-            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, batPct)}%"></div></div>
-            <p class="subtitle">Ciclos: ${d.battery?.cycleCount ?? 'N/D'} | Cargando: ${d.battery?.isCharging ? 'Sí' : 'No'}</p>
+            <div class="card-title">Batería</div>
+            <div class="stat-big">${d.battery?.hasBattery ? (d.battery?.percent ?? 'N/D') + '%' : 'Sin batería'}</div>
+            <p class="subtitle">Cargando: ${d.battery?.isCharging ? 'Sí' : 'No'}</p>
           </div>
         </div>
       `;
     } else if (state.tab === 'hardware') {
-      container.innerHTML = `
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-title">Procesador y Gráficos</div>
-            ${kvRows([
-              ['Fabricante', d.cpu?.manufacturer],
-              ['Modelo CPU', d.cpu?.brand],
-              ['Núcleos lógicos', d.cpu?.cores],
-              ['Núcleos físicos', d.cpu?.physicalCores],
-              ['Frecuencia base (GHz)', d.cpu?.speedGHz],
-              ['GPU principal', d.gpu?.[0]?.model]
-            ])}
-          </div>
-          <div class="card">
-            <div class="card-title">Almacenamiento</div>
-            ${kvRows(
-              (d.storage || []).length
-                ? d.storage.map((s) => [s.device || s.type, `${s.sizeGB ?? '?'} GB | SMART: ${s.smartStatus}`])
-                : [['Disco', 'Sin información detallada']]
-            )}
-          </div>
-        </div>
-      `;
+      container.innerHTML = `<div class="card"><div class="card-title">Hardware</div>${kvRows([
+        ['Modelo CPU', d.cpu?.brand],
+        ['Núcleos', d.cpu?.cores],
+        ['GPU', d.gpu?.[0]?.model],
+        ['Disco', d.storage?.[0]?.device ? `${d.storage[0].device} (${d.storage[0].sizeGB} GB)` : 'N/D']
+      ])}</div>`;
     } else if (state.tab === 'system') {
-      container.innerHTML = `
-        <div class="card">
-          <div class="card-title">Sistema Operativo</div>
-          ${kvRows([
-            ['Hostname', d.name],
-            ['Plataforma', d.platform],
-            ['Arquitectura', d.arch],
-            ['Distribución / SO', d.os?.distro],
-            ['Versión', d.os?.release],
-            ['Kernel', d.os?.kernel],
-            ['Uptime (seg)', d.uptimeSec]
-          ])}
-        </div>
-      `;
+      container.innerHTML = `<div class="card"><div class="card-title">Sistema</div>${kvRows([
+        ['Hostname', d.name],
+        ['Plataforma', d.platform],
+        ['Arquitectura', d.arch],
+        ['SO', `${d.os?.distro || ''} ${d.os?.release || ''}`],
+        ['Kernel', d.os?.kernel]
+      ])}</div>`;
     } else if (state.tab === 'battery') {
-      container.innerHTML = `
-        <div class="card">
-          <div class="card-title">Detalle de Batería</div>
-          ${kvRows([
-            ['Tiene batería', d.battery?.hasBattery ? 'Sí' : 'No'],
-            ['Porcentaje', d.battery?.percent != null ? `${d.battery.percent}%` : 'N/D'],
-            ['Cargando', d.battery?.isCharging ? 'Sí' : 'No'],
-            ['Voltaje', d.battery?.voltage ? `${d.battery.voltage} V` : 'N/D'],
-            ['Ciclos', d.battery?.cycleCount ?? 'N/D'],
-            ['Capacidad máxima', d.battery?.maxCapacity ?? 'N/D'],
-            ['Capacidad de diseño', d.battery?.designedCapacity ?? 'N/D']
-          ])}
-        </div>
-      `;
+      container.innerHTML = `<div class="card"><div class="card-title">Batería</div>${kvRows([
+        ['Tiene batería', d.battery?.hasBattery ? 'Sí' : 'No'],
+        ['Porcentaje', d.battery?.percent != null ? `${d.battery.percent}%` : 'N/D'],
+        ['Cargando', d.battery?.isCharging ? 'Sí' : 'No'],
+        ['Ciclos', d.battery?.cycleCount ?? 'N/D']
+      ])}</div>`;
     } else if (state.tab === 'network') {
-      container.innerHTML = `
-        <div class="card">
-          <div class="card-title">Red y Conectividad</div>
-          ${kvRows([
-            ['Interfaz', d.network?.iface],
-            ['Dirección IPv4', d.network?.ip4],
-            ['MAC', d.network?.mac],
-            ['Velocidad enlace', d.network?.speedMbps ? `${d.network.speedMbps} Mbps` : 'N/D']
-          ])}
-        </div>
-      `;
+      container.innerHTML = `<div class="card"><div class="card-title">Red</div>${kvRows([
+        ['Interfaz', d.network?.iface],
+        ['IPv4', d.network?.ip4],
+        ['MAC', d.network?.mac]
+      ])}</div>`;
+    } else {
+      const warnings = [];
+      if (d.cpu?.tempC && d.cpu.tempC >= 85) warnings.push(`Temperatura CPU alta (${d.cpu.tempC}°C).`);
+      if (d.memory?.usedPercent && d.memory.usedPercent >= 90) warnings.push(`Uso de RAM elevado (${d.memory.usedPercent}%).`);
+      container.innerHTML = `<div class="card"><div class="card-title">Diagnóstico</div><p>${warnings.length ? warnings.join(' ') : 'Sin alertas críticas reportadas en esta lectura.'}</p></div>`;
     }
     return;
   }
 
   if (state.device === 'android' || state.device === 'tv') {
-    container.innerHTML = `
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">Identidad y Sistema</div>
-          ${kvRows([
-            ['Modelo', d.model],
-            ['Fabricante', d.manufacturer],
-            ['Versión Android', d.androidVersion],
-            ['SDK', d.sdk],
-            ['Resolución', d.displaySize],
-            ['Serial / Target', d.serial]
-          ])}
-        </div>
-        <div class="card">
-          <div class="card-title">Energía y Memoria</div>
-          ${kvRows([
-            ['Nivel batería', d.battery?.level != null ? `${d.battery.level}%` : 'N/A (TV/AC)'],
-            ['Temperatura', d.battery?.tempC != null ? `${d.battery.tempC}°C` : 'N/D'],
-            ['Voltaje (mV)', d.battery?.voltageMv ?? 'N/D'],
-            ['Meminfo', d.meminfoRaw || 'N/D']
-          ])}
-        </div>
-      </div>
-    `;
+    const d = cur.data;
+    container.innerHTML = `<div class="card"><div class="card-title">${d.model}</div>${kvRows([
+      ['Fabricante', d.manufacturer],
+      ['Android', d.androidVersion],
+      ['SDK', d.sdk],
+      ['Resolución', d.displaySize],
+      ['Batería', d.battery?.level != null ? `${d.battery.level}%` : 'N/A'],
+      ['Temperatura', d.battery?.tempC != null ? `${d.battery.tempC}°C` : 'N/D']
+    ])}</div>`;
     return;
   }
 
   if (state.device === 'switch') {
-    container.innerHTML = `
-      <div class="card">
-        <div class="card-title">Consola / USB Target</div>
-        ${kvRows([
-          ['Identificación', d.label],
-          ['Vendor ID (VID)', d.vid],
-          ['Product ID (PID)', d.pid],
-          ['Estado', d.mode],
-          ['Energía / USB-C', d.railStatus],
-          ['Almacenamiento', d.storageHint]
-        ])}
-      </div>
-    `;
+    const d = cur.data;
+    container.innerHTML = `<div class="card"><div class="card-title">${d.label}</div>${kvRows([
+      ['VID', d.vid],
+      ['PID', d.pid],
+      ['Descripción USB', d.description]
+    ])}</div>`;
     return;
   }
 
-  container.innerHTML = `
-    <div class="card">
-      <div class="card-title">iPhone / iOS — Fase 2</div>
-      <p>${d.notes}</p>
-    </div>
-  `;
+  container.innerHTML = `<div class="card"><div class="card-title">Fase 2</div><p class="subtitle">No disponible en esta versión.</p></div>`;
 }
 
 function renderConnectBar() {
   const bar = document.getElementById('connectBar');
   bar.innerHTML = `
-    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV o Android ADB (ej. 192.168.1.120)" />
-    <button class="btn btn-accent" id="connectAdbIpBtn">Conectar ADB por IP (:5555)</button>
-    <span class="subtitle" id="connectStatusMsg">Listo para conectar por red o USB mediante agente local.</span>
+    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Android (ej. 192.168.1.120)" />
+    <button class="btn btn-accent" id="connectAdbIpBtn">Conectar ADB IP (:5555)</button>
+    <span class="subtitle" id="connectStatusMsg">Listo.</span>
   `;
 
   document.getElementById('connectAdbIpBtn').onclick = async () => {
     const ip = document.getElementById('adbIpInput').value.trim();
     const msg = document.getElementById('connectStatusMsg');
     if (!ip) {
-      msg.textContent = 'Escribe una dirección IP válida.';
+      msg.textContent = 'Escribe una IP.';
       return;
     }
     if (!state.agentOnline) {
-      msg.textContent = 'Agente local inactivo: activando perfil de prueba en interfaz web.';
-      state.profiles.tv.serial = `${ip}:5555`;
-      state.device = 'tv';
-      syncNav();
-      renderAll();
+      msg.textContent = 'Inicia el agente local primero.';
       return;
     }
     msg.textContent = `Conectando a ${ip}:5555...`;
@@ -469,14 +397,14 @@ function renderConnectBar() {
         body: JSON.stringify({ ip, port: 5555 })
       });
       const json = await res.json();
-      if (json.ok && json.device) {
-        state.profiles.tv = json.device;
+      if (json.ok && json.device?.connected) {
+        state.devices.tv = { connected: true, serial: json.device.serial, data: json.device };
         state.device = 'tv';
         syncNav();
         renderAll();
-        msg.textContent = `Conectado a ${ip}:5555`;
+        msg.textContent = `Conectado a ${json.device.model}`;
       } else {
-        msg.textContent = json.error || 'No se pudo conectar por ADB.';
+        msg.textContent = json.error || 'No se pudo conectar.';
       }
     } catch (e) {
       msg.textContent = `Error: ${e.message}`;
@@ -494,27 +422,6 @@ function syncTabs() {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === state.tab);
   });
-}
-
-function openReportModal() {
-  const d = state.profiles[state.device];
-  const diags = buildDiagnostics(state.device, d);
-  const folio = `OC-${Date.now().toString().slice(-6)}`;
-  const qrPayload = encodeURIComponent(`OMNI-CORE|${folio}|${state.device}|${d.name || d.model || d.label || 'DEV'}`);
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=${qrPayload}`;
-
-  document.getElementById('reportContent').innerHTML = `
-    <div class="qr-box">
-      <img src="${qrUrl}" alt="QR del reporte" width="110" height="110" />
-      <div>
-        <div><strong>Folio:</strong> ${folio}</div>
-        <div><strong>Módulo:</strong> ${state.device.toUpperCase()}</div>
-        <div><strong>Equipo:</strong> ${d.name || d.model || d.label || 'Dispositivo'}</div>
-        <div><strong>Diagnóstico principal:</strong> ${diags[0].title}</div>
-      </div>
-    </div>
-  `;
-  document.getElementById('reportModal').classList.remove('hidden');
 }
 
 function renderAll() {
@@ -542,9 +449,9 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
   });
 });
 
-document.getElementById('analyzeBtn').addEventListener('click', analyzeCurrentDevice);
-document.querySelector('.nav-item[data-action="scan-all"]').addEventListener('click', analyzeCurrentDevice);
-document.querySelector('.nav-item[data-action="report"]').addEventListener('click', openReportModal);
+document.getElementById('analyzeBtn').addEventListener('click', analyzePc);
+document.querySelector('.nav-item[data-action="scan-all"]').addEventListener('click', pollAgentAndDevices);
+document.getElementById('recheckAgentBtn').addEventListener('click', pollAgentAndDevices);
 
 document.getElementById('menuToggleBtn').addEventListener('click', () => {
   document.getElementById('sidebar').classList.toggle('open');
@@ -559,28 +466,11 @@ document.getElementById('closeAgentModalBtn').addEventListener('click', () => {
 document.getElementById('continueSimBtn').addEventListener('click', () => {
   document.getElementById('agentModal').classList.add('hidden');
 });
-document.getElementById('recheckAgentBtn').addEventListener('click', checkAgent);
-
-document.getElementById('downloadAgentGuideBtn').addEventListener('click', () => {
-  const txt = [
-    'OMNI-CORE - GUIA DE AGENTE LOCAL Y DESINSTALACION',
-    '1. Ejecuta iniciar-linux.sh o iniciar-windows.bat dentro de la carpeta agent/.',
-    '2. El agente escucha en http://127.0.0.1:3000 para lectura real de PC, USB y ADB.',
-    '3. Para desinstalarlo: cierra la terminal (Ctrl + C) y borra la carpeta agent/.'
-  ].join('\n');
-  const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'OMNI-CORE-AGENTE-INSTRUCCIONES.txt';
-  a.click();
-  URL.revokeObjectURL(url);
-});
-
 document.getElementById('closeReportModalBtn').addEventListener('click', () => {
   document.getElementById('reportModal').classList.add('hidden');
 });
 
 renderConnectBar();
 renderAll();
-checkAgent();
+pollAgentAndDevices();
+setInterval(pollAgentAndDevices, 3500);
