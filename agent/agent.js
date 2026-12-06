@@ -12,7 +12,7 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-async function runCmd(cmd, timeoutMs = 5000) {
+async function runCmd(cmd, timeoutMs = 6000) {
   try {
     const { stdout, stderr } = await execAsync(cmd, { timeout: timeoutMs });
     return { ok: true, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() };
@@ -55,7 +55,7 @@ async function getPcTelemetry() {
     os.platform() === 'linux' ? runCmd('cat /proc/version') : Promise.resolve({ ok: false }),
     os.platform() === 'linux' ? runCmd('uname -a') : Promise.resolve({ ok: false }),
     os.platform() === 'linux'
-      ? runCmd('paste <(cat /sys/class/thermal/thermal_zone*/type 2>/dev/null) <(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null) 2>/dev/null | head -n 8')
+      ? runCmd('paste <(cat /sys/class/thermal/thermal_zone*/type 2>/dev/null) <(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null) 2>/dev/null | head -n 10')
       : Promise.resolve({ ok: false })
   ]);
 
@@ -157,7 +157,8 @@ function classifySwitchUsb(vid, pid, description) {
       detected: true,
       mode: 'Modo Modificado / RCM (NVIDIA APX)',
       confidence: 'Alta por ID USB 0955:7321',
-      detail: 'Consola en modo RCM (Recovery Mode) lista para inyección de payload (Hekate/CFW).'
+      kernelAccess: 'Acceso limitado a nivel de payload/RCM; el kernel de Horizon OS no está montado en USB',
+      detail: 'Consola en modo RCM lista para inyección de payload (Hekate / Atmosphere).'
     };
   }
 
@@ -166,11 +167,12 @@ function classifySwitchUsb(vid, pid, description) {
     return {
       detected: true,
       mode: isController
-        ? 'Control / Joy-Con Nintendo conectado por USB'
-        : 'Consola Nintendo Switch / Modo USB Estándar',
-      confidence: 'Parcial por enumeración USB estándar (057e)',
+        ? 'Control / Joy-Con Nintendo por USB'
+        : 'Nintendo Switch (Stock / Modo USB estándar — sin lectura directa de kernel)',
+      confidence: 'Parcial por enumeración USB (057e)',
+      kernelAccess: 'Restringido por protocolo USB estándar de Nintendo; no expone /proc o dmesg de la consola',
       detail:
-        'Por USB estándar sin CFW/homebrew activo no siempre se distingue 100% si corre CFW (Atmosphere/Hekate) o Stock OS; si expone interfaz USB serie/homebrew o RCM se identifica con mayor precisión.'
+        'En modo original o sin interfaz homebrew/USB serie activa, el SO de la Switch no permite interrogar su kernel directamente desde el host.'
     };
   }
 
@@ -183,10 +185,10 @@ async function detectUsbAndControllers() {
   const controllers = [];
 
   if (platform === 'linux') {
-    const [lsusbRes, inputRes, jsRes] = await Promise.all([
+    const [lsusbRes, inputRes, btRes] = await Promise.all([
       runCmd('lsusb'),
-      runCmd('cat /proc/bus/input/devices 2>/dev/null | grep -E "^N: Name=|^H: Handlers=" | head -n 30'),
-      runCmd('ls /dev/input/js* /dev/input/event* 2>/dev/null | head -n 20')
+      runCmd('cat /proc/bus/input/devices 2>/dev/null | grep -E "^N: Name=|^H: Handlers=|^S: Sysfs=" | head -n 45'),
+      runCmd('bluetoothctl devices 2>/dev/null || true')
     ]);
 
     if (lsusbRes.ok && lsusbRes.stdout) {
@@ -197,7 +199,7 @@ async function detectUsbAndControllers() {
           const pid = match[2].toLowerCase();
           const rawDesc = match[3];
           const swInfo = classifySwitchUsb(vid, pid, rawDesc);
-          const isControllerUsb = /joy-con|pro controller|gamepad|controller|xbox|playstation|dualshock|dualsense|8bitdo/i.test(rawDesc);
+          const isControllerUsb = /joy-con|pro controller|gamepad|controller|xbox|playstation|dualshock|dualsense|8bitdo|nintendo/i.test(rawDesc);
 
           usbDevices.push({
             vid,
@@ -210,7 +212,7 @@ async function detectUsbAndControllers() {
 
           if (isControllerUsb || vid === '057e') {
             controllers.push({
-              source: 'USB',
+              transport: 'USB',
               name: rawDesc,
               id: `${vid}:${pid}`
             });
@@ -227,8 +229,9 @@ async function detectUsbAndControllers() {
           const devName = nameMatch[1];
           const handlers = lines[i + 1] || '';
           if (/joy-con|pro controller|gamepad|controller|xbox|wireless controller|nintendo/i.test(devName) || /js\d+/.test(handlers)) {
+            const isBt = /bluetooth/i.test(devName) || /bluetooth/i.test(lines[i + 2] || '');
             controllers.push({
-              source: 'Input Subsystem',
+              transport: isBt ? 'Bluetooth / Input' : 'Input Subsystem',
               name: devName,
               handlers: handlers.replace(/^H: Handlers=/, '').trim()
             });
@@ -237,16 +240,21 @@ async function detectUsbAndControllers() {
       }
     }
 
-    if (jsRes.ok && jsRes.stdout && controllers.length === 0) {
-      controllers.push({
-        source: '/dev/input',
-        name: jsRes.stdout.split('\n').join(', '),
-        handlers: 'Nodos de entrada detectados'
-      });
+    if (btRes.ok && btRes.stdout) {
+      for (const line of btRes.stdout.split('\n')) {
+        const m = line.match(/^Device\s+([0-9A-F:]{17})\s+(.*)/i);
+        if (m && /joy-con|pro controller|controller|gamepad|xbox|dualshock|dualsense|nintendo/i.test(m[2])) {
+          controllers.push({
+            transport: 'Bluetooth (bluetoothctl)',
+            name: m[2].trim(),
+            id: m[1]
+          });
+        }
+      }
     }
   } else if (platform === 'win32') {
     const res = await runCmd(
-      'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 60 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
+      'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 70 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
     );
     if (res.ok && res.stdout) {
       try {
@@ -261,7 +269,7 @@ async function detectUsbAndControllers() {
             const vid = vidMatch[1].toLowerCase();
             const pid = pidMatch ? pidMatch[1].toLowerCase() : '0000';
             const swInfo = classifySwitchUsb(vid, pid, friendly);
-            const isCtrl = /joy-con|pro controller|gamepad|controller|xbox|wireless controller/i.test(friendly);
+            const isCtrl = /joy-con|pro controller|gamepad|controller|xbox|wireless controller|nintendo/i.test(friendly);
 
             usbDevices.push({
               vid,
@@ -274,7 +282,7 @@ async function detectUsbAndControllers() {
 
             if (isCtrl || vid === '057e') {
               controllers.push({
-                source: 'Windows PnP',
+                transport: 'Windows PnP',
                 name: friendly,
                 id: `${vid}:${pid}`
               });
@@ -323,15 +331,25 @@ async function scanLocalNetworkDevices() {
     }
   }
 
-  const hostList = Array.from(candidates).slice(0, 20);
+  const hostList = Array.from(candidates).slice(0, 24);
   const checked = await Promise.all(
     hostList.map(async (ip) => {
-      const adbProbe = await runCmd(`timeout 1 bash -c "</dev/tcp/${ip}/5555" 2>/dev/null && echo OPEN || echo CLOSED`);
+      const [adbProbe, tvProbe] = await Promise.all([
+        runCmd(`timeout 1 bash -c "</dev/tcp/${ip}/5555" 2>/dev/null && echo OPEN || echo CLOSED`),
+        runCmd(`timeout 1 bash -c "</dev/tcp/${ip}/8008" 2>/dev/null && echo OPEN || echo CLOSED`)
+      ]);
       const adbOpen = adbProbe.ok && adbProbe.stdout.includes('OPEN');
+      const castOpen = tvProbe.ok && tvProbe.stdout.includes('OPEN');
       return {
         ip,
         adbPort5555: adbOpen,
-        likelyRole: adbOpen ? 'Posible Android TV / Fire TV Stick / Equipo ADB' : 'Equipo en red local'
+        castPort8008: castOpen,
+        canAdbConnect: adbOpen,
+        roleLabel: adbOpen
+          ? 'ADB :5555 abierto (compatible con prueba ADB)'
+          : castOpen
+            ? 'Puerto Cast/TV :8008 detectado (sin ADB :5555)'
+            : 'Host en red sin puerto ADB :5555 abierto'
       };
     })
   );
@@ -518,7 +536,7 @@ app.get('/api/health', async (req, res) => {
   res.json({
     online: true,
     agent: 'OMNI-CORE Local Agent',
-    version: '1.3.0',
+    version: '1.4.0',
     platform: os.platform(),
     hostname: os.hostname(),
     adbAvailable: adbCheck.ok
@@ -532,6 +550,26 @@ app.get('/api/pc', async (req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+app.post('/api/pc/stress', async (req, res) => {
+  const sec = Math.max(1, Math.min(8, Number(req.body?.seconds) || 3));
+  const before = await getPcTelemetry();
+  const endAt = Date.now() + sec * 1000;
+  let ops = 0;
+  while (Date.now() < endAt) {
+    ops += Math.sqrt(123456.789) * Math.sin(ops);
+  }
+  const after = await getPcTelemetry();
+  res.json({
+    ok: true,
+    seconds: sec,
+    loadBefore: before.cpu?.loadPercent,
+    loadAfter: after.cpu?.loadPercent,
+    tempBefore: before.cpu?.tempC,
+    tempAfter: after.cpu?.tempC,
+    summary: `Prueba de carga CPU de ${sec}s completada. Carga: ${before.cpu?.loadPercent ?? 'N/D'}% -> ${after.cpu?.loadPercent ?? 'N/D'}% | Temp: ${before.cpu?.tempC ?? 'N/D'}°C -> ${after.cpu?.tempC ?? 'N/D'}°C.`
+  });
 });
 
 app.get('/api/network/scan', async (req, res) => {
