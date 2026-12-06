@@ -8,6 +8,8 @@ const state = {
   knownIds: new Set(),
   pendingPrompt: null,
   vibrateResult: null,
+  controllers: [],
+  networkScan: null,
   devices: {
     pc: { connected: false, data: null },
     android: { connected: false, serial: null, data: null },
@@ -100,10 +102,11 @@ async function pollAgentAndDevices() {
   }
 
   try {
-    const sRes = await fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(3000) });
+    const sRes = await fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(3500) });
     const sJson = await sRes.json();
     if (!sJson.ok) return;
 
+    state.controllers = sJson.controllers || [];
     const currentIds = new Set();
     const detectedList = [];
 
@@ -112,7 +115,15 @@ async function pollAgentAndDevices() {
       const id = `usb:${sw.vid}:${sw.pid}`;
       currentIds.add(id);
       state.devices.switch = { connected: true, vid: sw.vid, pid: sw.pid, data: sw };
-      detectedList.push({ id, deviceKey: 'switch', label: sw.label, vid: sw.vid, pid: sw.pid, description: sw.description });
+      detectedList.push({
+        id,
+        deviceKey: 'switch',
+        label: sw.label,
+        vid: sw.vid,
+        pid: sw.pid,
+        description: sw.description,
+        switchModeInfo: sw.switchModeInfo
+      });
     } else {
       state.devices.switch = { connected: false, vid: null, pid: null, data: null };
     }
@@ -161,7 +172,7 @@ async function analyzePc() {
     await pollAgentAndDevices();
     return;
   }
-  if (msg) msg.textContent = 'Leyendo hardware real de esta computadora...';
+  if (msg) msg.textContent = 'Leyendo hardware, kernel, particiones y sensores de la PC...';
   try {
     const res = await fetch(`${AGENT_URL}/api/pc`);
     const json = await res.json();
@@ -223,6 +234,26 @@ async function runVibratorTest(serial, durationMs = 350) {
   renderTab();
 }
 
+async function scanNetworkHosts() {
+  const msg = document.getElementById('connectStatusMsg');
+  if (!state.agentOnline) {
+    if (msg) msg.textContent = 'Agente local desconectado para escanear la red.';
+    return;
+  }
+  if (msg) msg.textContent = 'Buscando equipos en la red local y puerto ADB 5555...';
+  try {
+    const res = await fetch(`${AGENT_URL}/api/network/scan`);
+    const json = await res.json();
+    if (json.ok) {
+      state.networkScan = json;
+      if (msg) msg.textContent = `Subred ${json.subnet}: ${json.hosts.length} equipo(s) revisados.`;
+    }
+  } catch (e) {
+    if (msg) msg.textContent = `Error al escanear red: ${e.message}`;
+  }
+  renderTab();
+}
+
 function renderModeStatus() {
   const dot = document.getElementById('modeDot');
   const title = document.getElementById('modeTitle');
@@ -242,10 +273,10 @@ function renderModeStatus() {
 function renderHero() {
   const hero = document.getElementById('heroCard');
   const meta = {
-    pc: ['Esta Computadora', 'Lectura real de CPU, RAM, discos, batería y red vía agente local'],
-    android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de actuadores vía ADB'],
-    switch: ['Nintendo Switch (USB)', 'Detección USB VID/PID vía agente local'],
-    tv: ['Smart TV (ADB IP)', 'Conexión por red IP:5555 a un equipo Android TV / Smart TV real'],
+    pc: ['Esta Computadora', 'Hardware, kernel, particiones, red y validación de batería vía agente local'],
+    android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de vibración vía ADB'],
+    switch: ['Nintendo Switch y Controles', 'Detección USB/modo Switch y controles/Joy-Con conectados'],
+    tv: ['Smart TV / Fire TV (ADB IP)', 'Descubrimiento de red local y conexión ADB por IP:5555'],
     ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
   };
   const [title, sub] = meta[state.device] || meta.pc;
@@ -253,13 +284,17 @@ function renderHero() {
   document.getElementById('deviceSubheading').textContent = sub;
 
   const cur = state.devices[state.device];
-  const statusBadge = cur.connected
-    ? `<span class="badge ok">Conectado</span>`
-    : `<span class="badge warn">No conectado</span>`;
+  const hasActive = state.device === 'switch' ? (cur.connected || state.controllers.length > 0) : cur.connected;
+
+  const statusBadge = hasActive
+    ? `<span class="badge ok">Detectado</span>`
+    : `<span class="badge warn">Sin conexión activa</span>`;
 
   const displayName = cur.connected
     ? (cur.data?.model || cur.data?.name || cur.data?.label || title)
-    : `Sin ${title} conectado`;
+    : (state.device === 'switch' && state.controllers.length > 0
+        ? `Control(es) detectado(s) (${state.controllers.length})`
+        : `Sin ${title} conectado`);
 
   hero.innerHTML = `
     <div class="hero-visual">${getSvgArt(state.device)}</div>
@@ -280,8 +315,10 @@ function renderHero() {
     if (state.device === 'pc') analyzePc();
     else if (state.device === 'android' || state.device === 'tv') {
       inspectAdbDevice(cur.serial, state.device);
-    } else {
+    } else if (state.device === 'switch') {
       pollAgentAndDevices();
+    } else {
+      scanNetworkHosts();
     }
   };
 }
@@ -415,9 +452,73 @@ function renderAndroidTab(d) {
   `;
 }
 
+function renderSwitchAndControllersTab() {
+  const sw = state.devices.switch;
+  const info = sw?.data?.switchModeInfo;
+  const ctrlList = state.controllers || [];
+
+  const ctrlRows = ctrlList.length
+    ? ctrlList.map((c, idx) => [`Control #${idx + 1} (${c.source})`, `${c.name} ${c.id ? `[${c.id}]` : ''} ${c.handlers ? `(${c.handlers})` : ''}`])
+    : [['Controles / Joy-Con detectados', 'Ningún mando o Joy-Con detectado por USB/input en este momento']];
+
+  return `
+    <div class="card">
+      <div class="card-title">Nintendo Switch y Controles / Joy-Con</div>
+      ${kvRows([
+        ['Estado USB Switch', sw.connected ? 'Conectada' : 'No conectada por USB'],
+        ['Modo / Diagnóstico Switch', info ? info.mode : 'Sin consola Switch conectada'],
+        ['Certeza de detección', info ? info.confidence : 'No aplica'],
+        ['Detalle técnico', info ? info.detail : 'Conecta una Switch por USB (o en modo RCM/CFW) para analizar su perfil USB.'],
+        ...ctrlRows
+      ])}
+    </div>
+  `;
+}
+
+function renderNetworkScanCard() {
+  const scan = state.networkScan;
+  const rows = scan?.hosts?.length
+    ? scan.hosts.map((h) => [
+        `${h.ip} (${h.likelyRole})`,
+        h.adbPort5555 ? 'Puerto 5555 (ADB) ABIERTO' : 'Puerto 5555 cerrado / sin respuesta'
+      ])
+    : [['Escaneo de red', 'Pulsa "Escanear Red Local" para buscar equipos y puerto ADB 5555 en tu subred.']];
+
+  return `
+    <div class="card" style="margin-top:12px;">
+      <div class="card-title">Descubrimiento en Red Local (Smart TV / Fire TV Stick / ADB)</div>
+      <p class="subtitle" style="margin-bottom:10px;">
+        Subred detectada: <strong>${valOrMissing(scan?.subnet)}</strong> | IP local: <strong>${valOrMissing(scan?.localIp)}</strong>
+      </p>
+      <button class="btn btn-primary btn-sm" id="scanNetBtn" style="margin-bottom:10px;">Escanear Red Local</button>
+      ${kvRows(rows)}
+    </div>
+  `;
+}
+
 function renderTab() {
   const container = document.getElementById('tabView');
   const cur = state.devices[state.device];
+
+  if (state.device === 'switch') {
+    container.innerHTML = renderSwitchAndControllersTab();
+    return;
+  }
+
+  if (state.device === 'tv' && state.tab === 'network') {
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-title">Conexión ADB por Red y Escaneo de Subred</div>
+        <p class="subtitle">
+          Para equipos como Android TV o Fire TV Stick con depuración ADB por red habilitada, usa la barra superior con su IP o escanea la red local.
+        </p>
+      </div>
+      ${renderNetworkScanCard()}
+    `;
+    const btn = document.getElementById('scanNetBtn');
+    if (btn) btn.onclick = scanNetworkHosts;
+    return;
+  }
 
   if (!cur.connected || !cur.data) {
     const mobileHint = /Android|iPhone|iPad/i.test(navigator.userAgent)
@@ -430,21 +531,24 @@ function renderTab() {
         <p class="subtitle">
           ${
             state.agentOnline
-              ? 'Conecta el dispositivo por USB (con Depuración USB activada en Android) o por IP ADB, y pulsa Analizar a Fondo.'
+              ? 'Conecta el dispositivo por USB o por IP ADB, o pulsa Analizar a Fondo.'
               : 'El agente local no responde en http://127.0.0.1:3000. Inícialo en tu PC y pulsa Reintentar.'
           }${mobileHint}
         </p>
       </div>
+      ${state.device === 'tv' ? renderNetworkScanCard() : ''}
     `;
+    const btn = document.getElementById('scanNetBtn');
+    if (btn) btn.onclick = scanNetworkHosts;
     return;
   }
 
   if (state.device === 'android' || state.device === 'tv') {
-    container.innerHTML = renderAndroidTab(cur.data);
+    container.innerHTML = renderAndroidTab(cur.data) + (state.device === 'tv' ? renderNetworkScanCard() : '');
     const vibBtn = document.getElementById('runVibrateTestBtn');
-    if (vibBtn) {
-      vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
-    }
+    if (vibBtn) vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
+    const btn = document.getElementById('scanNetBtn');
+    if (btn) btn.onclick = scanNetworkHosts;
     return;
   }
 
@@ -468,55 +572,54 @@ function renderTab() {
           <div class="card">
             <div class="card-title">Batería</div>
             <div class="stat-big">${d.battery?.hasBattery ? (d.battery?.percent != null ? d.battery.percent + '%' : 'No reportado') : 'Sin batería'}</div>
-            <p class="subtitle">Cargando: ${d.battery?.isCharging ? 'Sí' : 'No'}</p>
+            <p class="subtitle">Cargando: ${d.battery?.isCharging ? 'Sí' : 'No'} | Ciclos: ${valOrMissing(d.battery?.cycleCount)}</p>
           </div>
         </div>
       `;
     } else if (state.tab === 'hardware') {
-      container.innerHTML = `<div class="card"><div class="card-title">Hardware del Equipo</div>${kvRows([
+      const fsText = (d.filesystems || []).map((f) => `${f.mount} (${valOrMissing(f.usePercent, '%')} de ${valOrMissing(f.sizeGB, ' GB')})`).join(' | ');
+      const thermText = (d.cpu?.thermalZones || []).length ? d.cpu.thermalZones.join(' | ') : 'No reportado por thermal_zone';
+      container.innerHTML = `<div class="card"><div class="card-title">Hardware, Almacenamiento y Térmica</div>${kvRows([
         ['Fabricante / CPU', `${valOrMissing(d.cpu?.manufacturer)} - ${valOrMissing(d.cpu?.brand)}`],
         ['Núcleos lógicos / físicos', `${valOrMissing(d.cpu?.cores)} / ${valOrMissing(d.cpu?.physicalCores)}`],
         ['GPU', valOrMissing(d.gpu?.[0]?.model)],
-        ['Disco principal', d.storage?.[0]?.device ? `${d.storage[0].device} (${valOrMissing(d.storage[0].sizeGB, ' GB')} | SMART: ${valOrMissing(d.storage[0].smartStatus)})` : 'No reportado']
+        ['Disco principal', d.storage?.[0]?.device ? `${d.storage[0].device} (${valOrMissing(d.storage[0].sizeGB, ' GB')} | SMART: ${valOrMissing(d.storage[0].smartStatus)})` : 'No reportado'],
+        ['Particiones / Montajes', fsText || 'No reportado'],
+        ['Zonas térmicas', thermText]
       ])}</div>`;
     } else if (state.tab === 'system') {
-      container.innerHTML = `<div class="card"><div class="card-title">Sistema Operativo</div>${kvRows([
+      container.innerHTML = `<div class="card"><div class="card-title">Kernel y Sistema Operativo</div>${kvRows([
         ['Hostname', valOrMissing(d.name)],
         ['Plataforma / Arch', `${valOrMissing(d.platform)} / ${valOrMissing(d.arch)}`],
-        ['Distribución', valOrMissing(d.os?.distro)],
-        ['Versión', valOrMissing(d.os?.release)],
-        ['Kernel', valOrMissing(d.os?.kernel)]
+        ['Distribución y Versión', `${valOrMissing(d.os?.distro)} ${valOrMissing(d.os?.release)}`],
+        ['Kernel corto', valOrMissing(d.os?.kernel)],
+        ['Kernel (/proc/version)', valOrMissing(d.os?.kernelFull)],
+        ['Uname (uname -a)', valOrMissing(d.os?.uname)]
       ])}</div>`;
     } else if (state.tab === 'battery') {
       container.innerHTML = `<div class="card"><div class="card-title">Energía / Batería</div>${kvRows([
         ['Tiene batería', d.battery?.hasBattery ? 'Sí' : 'No'],
         ['Porcentaje', d.battery?.percent != null ? `${d.battery.percent}%` : 'No reportado'],
         ['Cargando', d.battery?.isCharging ? 'Sí' : 'No'],
-        ['Ciclos', valOrMissing(d.battery?.cycleCount)]
+        ['Ciclos reportados', valOrMissing(d.battery?.cycleCount)],
+        ['Diagnóstico del contador de ciclos', valOrMissing(d.battery?.cycleNote)]
       ])}</div>`;
     } else if (state.tab === 'network') {
-      container.innerHTML = `<div class="card"><div class="card-title">Red</div>${kvRows([
+      container.innerHTML = `<div class="card"><div class="card-title">Red Local</div>${kvRows([
         ['Interfaz', valOrMissing(d.network?.iface)],
         ['IPv4', valOrMissing(d.network?.ip4)],
         ['MAC', valOrMissing(d.network?.mac)],
         ['Velocidad', d.network?.speedMbps ? `${d.network.speedMbps} Mbps` : 'No reportado']
-      ])}</div>`;
+      ])}</div>` + renderNetworkScanCard();
+      const btn = document.getElementById('scanNetBtn');
+      if (btn) btn.onclick = scanNetworkHosts;
     } else {
       container.innerHTML = `<div class="card"><div class="card-title">Diagnóstico de PC</div>${kvRows([
         ['Temperatura CPU', d.cpu?.tempC != null ? `${d.cpu.tempC}°C` : 'No reportada por sensores del SO'],
-        ['Uso RAM', d.memory?.usedPercent != null ? `${d.memory.usedPercent}%` : 'No reportado']
+        ['Uso RAM', d.memory?.usedPercent != null ? `${d.memory.usedPercent}%` : 'No reportado'],
+        ['Batería / Ciclos', valOrMissing(d.battery?.cycleNote)]
       ])}</div>`;
     }
-    return;
-  }
-
-  if (state.device === 'switch') {
-    const d = cur.data;
-    container.innerHTML = `<div class="card"><div class="card-title">${valOrMissing(d.label)}</div>${kvRows([
-      ['VID', valOrMissing(d.vid)],
-      ['PID', valOrMissing(d.pid)],
-      ['Descripción USB', valOrMissing(d.description)]
-    ])}</div>`;
     return;
   }
 
@@ -526,7 +629,7 @@ function renderTab() {
 function renderConnectBar() {
   const bar = document.getElementById('connectBar');
   bar.innerHTML = `
-    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Android (ej. 192.168.1.120)" />
+    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Fire TV / Android (ej. 192.168.1.120)" />
     <button class="btn btn-accent" id="connectAdbIpBtn">Conectar ADB IP (:5555)</button>
     <span class="subtitle" id="connectStatusMsg">Listo.</span>
   `;
@@ -608,12 +711,17 @@ document.getElementById('analyzeBtn').addEventListener('click', async () => {
   if (state.device === 'android' || state.device === 'tv') {
     const cur = state.devices[state.device];
     await inspectAdbDevice(cur.serial, state.device);
+  } else if (state.device === 'switch') {
+    await pollAgentAndDevices();
   } else {
     await analyzePc();
   }
 });
 
-document.querySelector('.nav-item[data-action="scan-all"]').addEventListener('click', pollAgentAndDevices);
+document.querySelector('.nav-item[data-action="scan-all"]').addEventListener('click', async () => {
+  await pollAgentAndDevices();
+  await scanNetworkHosts();
+});
 document.getElementById('recheckAgentBtn').addEventListener('click', pollAgentAndDevices);
 
 document.getElementById('menuToggleBtn').addEventListener('click', () => {

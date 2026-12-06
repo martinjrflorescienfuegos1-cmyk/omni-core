@@ -27,23 +27,54 @@ async function runCmd(cmd, timeoutMs = 5000) {
 }
 
 async function getPcTelemetry() {
-  const [cpu, cpuLoad, cpuTemp, mem, battery, graphics, diskLayout, fsSize, osInfo, netInterfaces] =
-    await Promise.all([
-      si.cpu().catch(() => ({})),
-      si.currentLoad().catch(() => ({})),
-      si.cpuTemperature().catch(() => ({})),
-      si.mem().catch(() => ({})),
-      si.battery().catch(() => ({})),
-      si.graphics().catch(() => ({ controllers: [], displays: [] })),
-      si.diskLayout().catch(() => []),
-      si.fsSize().catch(() => []),
-      si.osInfo().catch(() => ({})),
-      si.networkInterfaces().catch(() => [])
-    ]);
+  const [
+    cpu,
+    cpuLoad,
+    cpuTemp,
+    mem,
+    battery,
+    graphics,
+    diskLayout,
+    fsSize,
+    osInfo,
+    netInterfaces,
+    procVersionRes,
+    unameRes,
+    thermalRes
+  ] = await Promise.all([
+    si.cpu().catch(() => ({})),
+    si.currentLoad().catch(() => ({})),
+    si.cpuTemperature().catch(() => ({})),
+    si.mem().catch(() => ({})),
+    si.battery().catch(() => ({})),
+    si.graphics().catch(() => ({ controllers: [], displays: [] })),
+    si.diskLayout().catch(() => []),
+    si.fsSize().catch(() => []),
+    si.osInfo().catch(() => ({})),
+    si.networkInterfaces().catch(() => []),
+    os.platform() === 'linux' ? runCmd('cat /proc/version') : Promise.resolve({ ok: false }),
+    os.platform() === 'linux' ? runCmd('uname -a') : Promise.resolve({ ok: false }),
+    os.platform() === 'linux'
+      ? runCmd('paste <(cat /sys/class/thermal/thermal_zone*/type 2>/dev/null) <(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null) 2>/dev/null | head -n 8')
+      : Promise.resolve({ ok: false })
+  ]);
 
   const activeNet = Array.isArray(netInterfaces)
     ? netInterfaces.find((n) => !n.internal && n.ip4) || netInterfaces[0] || {}
     : {};
+
+  const rawCycles = typeof battery.cycleCount === 'number' ? battery.cycleCount : null;
+  const reliableCycles = rawCycles !== null && rawCycles > 5 ? rawCycles : null;
+
+  const thermalZones = thermalRes.ok && thermalRes.stdout
+    ? thermalRes.stdout.split('\n').filter(Boolean).map((line) => {
+        const parts = line.trim().split(/\s+/);
+        const tempRaw = Number(parts[parts.length - 1]);
+        const label = parts.slice(0, -1).join(' ') || 'zona';
+        const tempC = !Number.isNaN(tempRaw) ? (tempRaw > 1000 ? (tempRaw / 1000).toFixed(1) : tempRaw) : 'N/D';
+        return `${label}: ${tempC}°C`;
+      })
+    : [];
 
   return {
     deviceType: 'pc',
@@ -55,6 +86,8 @@ async function getPcTelemetry() {
       distro: osInfo.distro || os.type() || 'No reportado',
       release: osInfo.release || os.release() || 'No reportado',
       kernel: osInfo.kernel || os.release() || 'No reportado',
+      kernelFull: procVersionRes.ok && procVersionRes.stdout ? procVersionRes.stdout : (osInfo.kernel || 'No reportado'),
+      uname: unameRes.ok && unameRes.stdout ? unameRes.stdout : 'No reportado',
       build: osInfo.build || 'No reportado'
     },
     cpu: {
@@ -64,7 +97,8 @@ async function getPcTelemetry() {
       physicalCores: cpu.physicalCores || cpu.cores || os.cpus().length || null,
       speedGHz: cpu.speed || null,
       loadPercent: typeof cpuLoad.currentLoad === 'number' ? Number(cpuLoad.currentLoad.toFixed(1)) : null,
-      tempC: typeof cpuTemp.main === 'number' && cpuTemp.main > 0 ? Number(cpuTemp.main.toFixed(1)) : null
+      tempC: typeof cpuTemp.main === 'number' && cpuTemp.main > 0 ? Number(cpuTemp.main.toFixed(1)) : null,
+      thermalZones
     },
     memory: {
       totalGB: mem.total ? Number((mem.total / 1073741824).toFixed(2)) : null,
@@ -77,9 +111,13 @@ async function getPcTelemetry() {
       percent: typeof battery.percent === 'number' ? battery.percent : null,
       isCharging: Boolean(battery.isCharging),
       voltage: typeof battery.voltage === 'number' ? battery.voltage : null,
-      cycleCount: typeof battery.cycleCount === 'number' && battery.cycleCount > 0 ? battery.cycleCount : null,
-      maxCapacity: battery.maxCapacity || null,
-      designedCapacity: battery.designedCapacity || null
+      cycleCount: reliableCycles,
+      cycleNote:
+        rawCycles !== null && rawCycles <= 5
+          ? `Valor bruto ${rawCycles} descartado por no ser fiable en el firmware/ACPI`
+          : reliableCycles === null
+            ? 'Firmware/SO no expone contador fiable de ciclos'
+            : 'Reportado por controlador'
     },
     storage: diskLayout.map((d) => ({
       device: d.device || d.name || 'No reportado',
@@ -89,7 +127,7 @@ async function getPcTelemetry() {
       smartStatus: d.smartStatus || 'No reportado',
       temperatureC: typeof d.temperature === 'number' && d.temperature > 0 ? d.temperature : null
     })),
-    filesystems: fsSize.slice(0, 6).map((f) => ({
+    filesystems: fsSize.slice(0, 8).map((f) => ({
       mount: f.mount,
       fs: f.fs,
       usePercent: typeof f.use === 'number' ? Number(f.use.toFixed(1)) : null,
@@ -109,33 +147,106 @@ async function getPcTelemetry() {
   };
 }
 
-async function detectUsbDevices() {
+function classifySwitchUsb(vid, pid, description) {
+  const descLower = String(description || '').toLowerCase();
+  const isRcm = vid === '0955' && pid === '7321';
+  const isNintendo = vid === '057e';
+
+  if (isRcm) {
+    return {
+      detected: true,
+      mode: 'Modo Modificado / RCM (NVIDIA APX)',
+      confidence: 'Alta por ID USB 0955:7321',
+      detail: 'Consola en modo RCM (Recovery Mode) lista para inyección de payload (Hekate/CFW).'
+    };
+  }
+
+  if (isNintendo) {
+    const isController = /pro controller|joy-con|controller/i.test(descLower);
+    return {
+      detected: true,
+      mode: isController
+        ? 'Control / Joy-Con Nintendo conectado por USB'
+        : 'Consola Nintendo Switch / Modo USB Estándar',
+      confidence: 'Parcial por enumeración USB estándar (057e)',
+      detail:
+        'Por USB estándar sin CFW/homebrew activo no siempre se distingue 100% si corre CFW (Atmosphere/Hekate) o Stock OS; si expone interfaz USB serie/homebrew o RCM se identifica con mayor precisión.'
+    };
+  }
+
+  return null;
+}
+
+async function detectUsbAndControllers() {
   const platform = os.platform();
   const usbDevices = [];
+  const controllers = [];
 
   if (platform === 'linux') {
-    const res = await runCmd('lsusb');
-    if (res.ok && res.stdout) {
-      for (const line of res.stdout.split('\n')) {
+    const [lsusbRes, inputRes, jsRes] = await Promise.all([
+      runCmd('lsusb'),
+      runCmd('cat /proc/bus/input/devices 2>/dev/null | grep -E "^N: Name=|^H: Handlers=" | head -n 30'),
+      runCmd('ls /dev/input/js* /dev/input/event* 2>/dev/null | head -n 20')
+    ]);
+
+    if (lsusbRes.ok && lsusbRes.stdout) {
+      for (const line of lsusbRes.stdout.split('\n')) {
         const match = line.match(/ID\s+([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\s+(.*)/);
         if (match) {
           const vid = match[1].toLowerCase();
           const pid = match[2].toLowerCase();
           const rawDesc = match[3];
-          const isSwitch = vid === '057e';
+          const swInfo = classifySwitchUsb(vid, pid, rawDesc);
+          const isControllerUsb = /joy-con|pro controller|gamepad|controller|xbox|playstation|dualshock|dualsense|8bitdo/i.test(rawDesc);
+
           usbDevices.push({
             vid,
             pid,
             description: rawDesc,
-            category: isSwitch ? 'switch' : 'usb',
-            label: isSwitch ? `Nintendo Switch (VID ${vid}:${pid})` : rawDesc
+            category: swInfo ? 'switch' : (isControllerUsb ? 'controller' : 'usb'),
+            label: swInfo ? `${swInfo.mode} (${vid}:${pid})` : rawDesc,
+            switchModeInfo: swInfo
           });
+
+          if (isControllerUsb || vid === '057e') {
+            controllers.push({
+              source: 'USB',
+              name: rawDesc,
+              id: `${vid}:${pid}`
+            });
+          }
         }
       }
     }
+
+    if (inputRes.ok && inputRes.stdout) {
+      const lines = inputRes.stdout.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const nameMatch = lines[i].match(/^N: Name="([^"]+)"/);
+        if (nameMatch) {
+          const devName = nameMatch[1];
+          const handlers = lines[i + 1] || '';
+          if (/joy-con|pro controller|gamepad|controller|xbox|wireless controller|nintendo/i.test(devName) || /js\d+/.test(handlers)) {
+            controllers.push({
+              source: 'Input Subsystem',
+              name: devName,
+              handlers: handlers.replace(/^H: Handlers=/, '').trim()
+            });
+          }
+        }
+      }
+    }
+
+    if (jsRes.ok && jsRes.stdout && controllers.length === 0) {
+      controllers.push({
+        source: '/dev/input',
+        name: jsRes.stdout.split('\n').join(', '),
+        handlers: 'Nodos de entrada detectados'
+      });
+    }
   } else if (platform === 'win32') {
     const res = await runCmd(
-      'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 40 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
+      'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 60 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
     );
     if (res.ok && res.stdout) {
       try {
@@ -143,26 +254,93 @@ async function detectUsbDevices() {
         const list = Array.isArray(parsed) ? parsed : [parsed];
         for (const item of list) {
           const idStr = String(item.InstanceId || '');
+          const friendly = String(item.FriendlyName || 'Dispositivo USB');
           const vidMatch = idStr.match(/VID_([0-9A-Fa-f]{4})/i);
           const pidMatch = idStr.match(/PID_([0-9A-Fa-f]{4})/i);
           if (vidMatch) {
             const vid = vidMatch[1].toLowerCase();
             const pid = pidMatch ? pidMatch[1].toLowerCase() : '0000';
-            const isSwitch = vid === '057e';
+            const swInfo = classifySwitchUsb(vid, pid, friendly);
+            const isCtrl = /joy-con|pro controller|gamepad|controller|xbox|wireless controller/i.test(friendly);
+
             usbDevices.push({
               vid,
               pid,
-              description: item.FriendlyName || 'Dispositivo USB',
-              category: isSwitch ? 'switch' : 'usb',
-              label: isSwitch ? `Nintendo Switch (VID ${vid}:${pid})` : (item.FriendlyName || `USB ${vid}:${pid}`)
+              description: friendly,
+              category: swInfo ? 'switch' : (isCtrl ? 'controller' : 'usb'),
+              label: swInfo ? `${swInfo.mode} (${vid}:${pid})` : friendly,
+              switchModeInfo: swInfo
             });
+
+            if (isCtrl || vid === '057e') {
+              controllers.push({
+                source: 'Windows PnP',
+                name: friendly,
+                id: `${vid}:${pid}`
+              });
+            }
           }
         }
       } catch (_) {}
     }
   }
 
-  return usbDevices;
+  return { usbDevices, controllers };
+}
+
+async function scanLocalNetworkDevices() {
+  const ifaces = os.networkInterfaces();
+  let localIp = null;
+  let subnetPrefix = null;
+
+  for (const name of Object.keys(ifaces)) {
+    for (const cfg of ifaces[name] || []) {
+      if (cfg.family === 'IPv4' && !cfg.internal && cfg.address) {
+        localIp = cfg.address;
+        const octets = cfg.address.split('.');
+        if (octets.length === 4) {
+          subnetPrefix = `${octets[0]}.${octets[1]}.${octets[2]}`;
+        }
+        break;
+      }
+    }
+    if (localIp) break;
+  }
+
+  if (!subnetPrefix) {
+    return { localIp: null, subnet: null, hosts: [] };
+  }
+
+  const arpRes = await runCmd('arp -a 2>/dev/null || ip neigh show 2>/dev/null');
+  const candidates = new Set([`${subnetPrefix}.1`]);
+
+  if (arpRes.ok && arpRes.stdout) {
+    const ipMatches = arpRes.stdout.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
+    for (const ip of ipMatches) {
+      if (ip.startsWith(`${subnetPrefix}.`) && ip !== localIp) {
+        candidates.add(ip);
+      }
+    }
+  }
+
+  const hostList = Array.from(candidates).slice(0, 20);
+  const checked = await Promise.all(
+    hostList.map(async (ip) => {
+      const adbProbe = await runCmd(`timeout 1 bash -c "</dev/tcp/${ip}/5555" 2>/dev/null && echo OPEN || echo CLOSED`);
+      const adbOpen = adbProbe.ok && adbProbe.stdout.includes('OPEN');
+      return {
+        ip,
+        adbPort5555: adbOpen,
+        likelyRole: adbOpen ? 'Posible Android TV / Fire TV Stick / Equipo ADB' : 'Equipo en red local'
+      };
+    })
+  );
+
+  return {
+    localIp,
+    subnet: `${subnetPrefix}.0/24`,
+    hosts: checked
+  };
 }
 
 function parseMemKb(memText) {
@@ -340,7 +518,7 @@ app.get('/api/health', async (req, res) => {
   res.json({
     online: true,
     agent: 'OMNI-CORE Local Agent',
-    version: '1.2.0',
+    version: '1.3.0',
     platform: os.platform(),
     hostname: os.hostname(),
     adbAvailable: adbCheck.ok
@@ -356,11 +534,20 @@ app.get('/api/pc', async (req, res) => {
   }
 });
 
+app.get('/api/network/scan', async (req, res) => {
+  try {
+    const netScan = await scanLocalNetworkDevices();
+    res.json({ ok: true, ...netScan });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.get('/api/scan', async (req, res) => {
   try {
-    const [pc, usb, adbListRes] = await Promise.all([
+    const [pc, usbBundle, adbListRes] = await Promise.all([
       getPcTelemetry(),
-      detectUsbDevices(),
+      detectUsbAndControllers(),
       runCmd('adb devices')
     ]);
 
@@ -378,7 +565,8 @@ app.get('/api/scan', async (req, res) => {
       ok: true,
       timestamp: new Date().toISOString(),
       pc,
-      usb,
+      usb: usbBundle.usbDevices,
+      controllers: usbBundle.controllers,
       adbDevices
     });
   } catch (err) {
