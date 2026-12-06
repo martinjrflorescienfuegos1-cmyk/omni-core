@@ -9,9 +9,13 @@ const state = {
   pendingPrompt: null,
   vibrateResult: null,
   stressResult: null,
+  pcAudit: null,
   controllers: [],
+  bluetoothDevices: [],
+  btTestResult: null,
   networkScan: null,
   switchCheckNote: null,
+  gamepadAnimId: null,
   devices: {
     pc: { connected: false, data: null },
     android: { connected: false, serial: null, data: null },
@@ -35,6 +39,236 @@ function getSvgArt(type) {
     ios: `<svg width="68" height="52" viewBox="0 0 68 52" fill="none"><rect x="21" y="5" width="26" height="42" rx="6" stroke="#94a3b8" stroke-width="2.5" stroke-dasharray="4 3"/></svg>`
   };
   return map[type] || map.pc;
+}
+
+function playStereoSpeakerTest(channel = 'both') {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  const ctx = new AudioCtx();
+  const osc = ctx.createOscillator();
+  const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+  const gain = ctx.createGain();
+
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(channel === 'left' ? 440 : channel === 'right' ? 587.33 : 523.25, ctx.currentTime);
+  gain.gain.setValueAtTime(0.18, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.9);
+
+  if (panner) {
+    panner.pan.setValueAtTime(channel === 'left' ? -1 : channel === 'right' ? 1 : 0, ctx.currentTime);
+    osc.connect(panner);
+    panner.connect(gain);
+  } else {
+    osc.connect(gain);
+  }
+  gain.connect(ctx.destination);
+  osc.start();
+  osc.stop(ctx.currentTime + 0.92);
+}
+
+function openScreenTestOverlay() {
+  let overlay = document.getElementById('screenTestOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'screenTestOverlay';
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;font-family:sans-serif;';
+    document.body.appendChild(overlay);
+  }
+  const colors = [
+    { bg: '#ef4444', fg: '#fff', name: 'ROJO PURO (busca píxeles muertos)' },
+    { bg: '#22c55e', fg: '#000', name: 'VERDE PURO' },
+    { bg: '#3b82f6', fg: '#fff', name: 'AZUL PURO' },
+    { bg: '#ffffff', fg: '#000', name: 'BLANCO PURO (busca manchas/amarilleo)' },
+    { bg: '#000000', fg: '#fff', name: 'NEGRO PURO (busca fugas de luz)' }
+  ];
+  let idx = 0;
+  const paint = () => {
+    const c = colors[idx];
+    overlay.style.background = c.bg;
+    overlay.style.color = c.fg;
+    overlay.innerHTML = `<div style="padding:12px 20px;border-radius:10px;background:rgba(0,0,0,0.45);color:#fff;text-align:center;">
+      <strong>${c.name}</strong><br/><small>Haz clic para cambiar de color (${idx + 1}/${colors.length}) o presiona ESC para salir</small>
+    </div>`;
+  };
+  paint();
+  overlay.style.display = 'flex';
+  overlay.onclick = () => {
+    idx++;
+    if (idx >= colors.length) {
+      overlay.style.display = 'none';
+    } else {
+      paint();
+    }
+  };
+  const escHandler = (e) => {
+    if (e.key === 'Escape') {
+      overlay.style.display = 'none';
+      window.removeEventListener('keydown', escHandler);
+    }
+  };
+  window.addEventListener('keydown', escHandler);
+}
+
+function openControllerSimulatorModal() {
+  let modal = document.getElementById('controllerSimModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'controllerSimModal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:780px;width:95%;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3>Simulador Interactivo de Joy-Con / Control (Tiempo Real)</h3>
+          <button class="btn btn-ghost btn-sm" id="closeCtrlSimBtn">Cerrar</button>
+        </div>
+        <p class="subtitle" id="ctrlSimStatus" style="margin-bottom:12px;">
+          Conecta el control por Bluetooth/USB y presiona cualquier botón o mueve un stick para activarlo.
+        </p>
+        <div style="display:flex;justify-content:center;background:#090d16;border:1px solid #1e293b;border-radius:14px;padding:16px;">
+          <svg id="joyconSvg" width="540" height="250" viewBox="0 0 540 250">
+            <!-- Joy-Con Izquierdo (Azul Neón) -->
+            <rect x="30" y="20" width="120" height="210" rx="34" fill="#0ea5e9" fill-opacity="0.2" stroke="#38bdf8" stroke-width="3"/>
+            <circle id="btn-minus" cx="122" cy="46" r="8" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <text x="122" y="50" text-anchor="middle" fill="#fff" font-size="11">-</text>
+            <!-- Stick Izquierdo -->
+            <circle cx="90" cy="88" r="26" fill="#0f172a" stroke="#64748b" stroke-width="2"/>
+            <circle id="stick-left" cx="90" cy="88" r="13" fill="#38bdf8"/>
+            <!-- Cruceta -->
+            <circle id="btn-up" cx="90" cy="144" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <circle id="btn-down" cx="90" cy="182" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <circle id="btn-left" cx="71" cy="163" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <circle id="btn-right" cx="109" cy="163" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <rect id="btn-cap" x="108" y="198" width="16" height="16" rx="3" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <!-- Gatillos L / ZL -->
+            <rect id="btn-l" x="45" y="6" width="40" height="10" rx="4" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+            <rect id="btn-zl" x="92" y="6" width="40" height="10" rx="4" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+
+            <!-- Pantalla Central Telemetría -->
+            <rect x="170" y="34" width="200" height="182" rx="12" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+            <text x="270" y="64" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="bold">TELEMETRÍA DE EJES</text>
+            <text id="svgLeftAxisTxt" x="270" y="92" text-anchor="middle" fill="#38bdf8" font-size="12">Stick L: 0.00, 0.00</text>
+            <text id="svgRightAxisTxt" x="270" y="116" text-anchor="middle" fill="#f87171" font-size="12">Stick R: 0.00, 0.00</text>
+            <text id="svgDriftTxt" x="270" y="146" text-anchor="middle" fill="#86efac" font-size="12">Drift reposo: 0.00</text>
+            <text id="svgBtnsTxt" x="270" y="176" text-anchor="middle" fill="#cbd5e1" font-size="11">Botones: Ninguno</text>
+
+            <!-- Joy-Con Derecho (Rojo Neón) -->
+            <rect x="390" y="20" width="120" height="210" rx="34" fill="#ef4444" fill-opacity="0.2" stroke="#f87171" stroke-width="3"/>
+            <circle id="btn-plus" cx="418" cy="46" r="8" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <text x="418" y="50" text-anchor="middle" fill="#fff" font-size="11">+</text>
+            <!-- Botones ABXY -->
+            <circle id="btn-x" cx="450" cy="72" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/><text x="450" y="76" text-anchor="middle" fill="#fff" font-size="10">X</text>
+            <circle id="btn-b" cx="450" cy="110" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/><text x="450" y="114" text-anchor="middle" fill="#fff" font-size="10">B</text>
+            <circle id="btn-y" cx="431" cy="91" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/><text x="431" y="95" text-anchor="middle" fill="#fff" font-size="10">Y</text>
+            <circle id="btn-a" cx="469" cy="91" r="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/><text x="469" y="95" text-anchor="middle" fill="#fff" font-size="10">A</text>
+            <!-- Stick Derecho -->
+            <circle cx="450" cy="158" r="26" fill="#0f172a" stroke="#64748b" stroke-width="2"/>
+            <circle id="stick-right" cx="450" cy="158" r="13" fill="#f87171"/>
+            <circle id="btn-home" cx="422" cy="204" r="8" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+            <!-- Gatillos R / ZR -->
+            <rect id="btn-r" x="408" y="6" width="40" height="10" rx="4" fill="#1e293b" stroke="#f87171" stroke-width="2"/>
+            <rect id="btn-zr" x="455" y="6" width="40" height="10" rx="4" fill="#1e293b" stroke="#f87171" stroke-width="2"/>
+          </svg>
+        </div>
+        <div id="ctrlWearDiagnosis" class="diag-item" style="margin-top:12px;">
+          <h4>Diagnóstico de potenciómetros (Carbono vs Hall Effect)</h4>
+          <p class="subtitle">Esperando lectura activa del control...</p>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+
+  modal.classList.remove('hidden');
+
+  const closeSim = () => {
+    modal.classList.add('hidden');
+    if (state.gamepadAnimId) {
+      cancelAnimationFrame(state.gamepadAnimId);
+      state.gamepadAnimId = null;
+    }
+  };
+  document.getElementById('closeCtrlSimBtn').onclick = closeSim;
+
+  const setBtnGlow = (id, pressed) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.setAttribute('fill', pressed ? '#22c55e' : '#1e293b');
+  };
+
+  const loop = () => {
+    const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
+    let gp = null;
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i]) {
+        gp = pads[i];
+        break;
+      }
+    }
+
+    const statusEl = document.getElementById('ctrlSimStatus');
+    if (gp) {
+      statusEl.textContent = `Control activo: ${gp.id} (${gp.buttons.length} botones, ${gp.axes.length} ejes)`;
+      const lx = gp.axes[0] || 0;
+      const ly = gp.axes[1] || 0;
+      const rx = gp.axes[2] || 0;
+      const ry = gp.axes[3] || 0;
+
+      const leftCircle = document.getElementById('stick-left');
+      const rightCircle = document.getElementById('stick-right');
+      if (leftCircle) {
+        leftCircle.setAttribute('cx', String(90 + lx * 16));
+        leftCircle.setAttribute('cy', String(88 + ly * 16));
+      }
+      if (rightCircle) {
+        rightCircle.setAttribute('cx', String(450 + rx * 16));
+        rightCircle.setAttribute('cy', String(158 + ry * 16));
+      }
+
+      const b = gp.buttons || [];
+      setBtnGlow('btn-b', b[0]?.pressed);
+      setBtnGlow('btn-a', b[1]?.pressed);
+      setBtnGlow('btn-y', b[2]?.pressed);
+      setBtnGlow('btn-x', b[3]?.pressed);
+      setBtnGlow('btn-l', b[4]?.pressed);
+      setBtnGlow('btn-r', b[5]?.pressed);
+      setBtnGlow('btn-zl', b[6]?.pressed);
+      setBtnGlow('btn-zr', b[7]?.pressed);
+      setBtnGlow('btn-minus', b[8]?.pressed);
+      setBtnGlow('btn-plus', b[9]?.pressed);
+      setBtnGlow('btn-up', b[12]?.pressed);
+      setBtnGlow('btn-down', b[13]?.pressed);
+      setBtnGlow('btn-left', b[14]?.pressed);
+      setBtnGlow('btn-right', b[15]?.pressed);
+      setBtnGlow('btn-home', b[16]?.pressed);
+      setBtnGlow('btn-cap', b[17]?.pressed);
+
+      const pressedNames = b.map((btn, idx) => (btn.pressed ? `B${idx}` : null)).filter(Boolean);
+      const maxDrift = Math.max(Math.abs(lx), Math.abs(ly), Math.abs(rx), Math.abs(ry));
+
+      document.getElementById('svgLeftAxisTxt').textContent = `Stick L: ${lx.toFixed(2)}, ${ly.toFixed(2)}`;
+      document.getElementById('svgRightAxisTxt').textContent = `Stick R: ${rx.toFixed(2)}, ${ry.toFixed(2)}`;
+      document.getElementById('svgDriftTxt').textContent = `Desviación actual: ${maxDrift.toFixed(3)}`;
+      document.getElementById('svgBtnsTxt').textContent = `Botones: ${pressedNames.length ? pressedNames.join(', ') : 'Ninguno'}`;
+
+      const wearBox = document.getElementById('ctrlWearDiagnosis');
+      const healthMsg =
+        maxDrift > 0.2
+          ? 'Se detecta desviación fuerte (>0.20). Si los sticks están sueltos, indica desgaste en pistas de carbono / drift.'
+          : maxDrift > 0.07
+            ? 'Desviación leve (0.07 - 0.20). Conviene recalibrar zona muerta.'
+            : 'Zona central limpia (<0.07 en reposo). Nota: los joysticks no reportan contador físico de ciclos de fábrica, solo estabilidad eléctrica en tiempo real.';
+      wearBox.innerHTML = `<h4>Diagnóstico de ejes y potenciómetros</h4><p>${healthMsg}</p>`;
+    } else {
+      statusEl.textContent =
+        'Ningún gamepad activo en el navegador todavía. Conecta por Bluetooth/USB y pulsa un botón (A/B/X/Y) para que el navegador lo despierte.';
+    }
+
+    state.gamepadAnimId = requestAnimationFrame(loop);
+  };
+
+  if (state.gamepadAnimId) cancelAnimationFrame(state.gamepadAnimId);
+  state.gamepadAnimId = requestAnimationFrame(loop);
 }
 
 function ensureDetectBanner() {
@@ -109,6 +343,7 @@ async function pollAgentAndDevices() {
     if (!sJson.ok) return;
 
     state.controllers = sJson.controllers || [];
+    state.bluetoothDevices = sJson.bluetoothDevices || [];
     const currentIds = new Set();
     const detectedList = [];
 
@@ -176,11 +411,17 @@ async function analyzePc() {
   }
   if (msg) msg.textContent = 'Leyendo hardware, kernel, particiones y sensores de la PC...';
   try {
-    const res = await fetch(`${AGENT_URL}/api/pc`);
-    const json = await res.json();
+    const [pcRes, auditRes] = await Promise.all([
+      fetch(`${AGENT_URL}/api/pc`),
+      fetch(`${AGENT_URL}/api/pc/audit`).catch(() => null)
+    ]);
+    const json = await pcRes.json();
     if (json.ok && json.data) {
       state.devices.pc = { connected: true, data: json.data };
       if (msg) msg.textContent = `PC analizada: ${json.data.name}`;
+    }
+    if (auditRes && auditRes.ok) {
+      state.pcAudit = await auditRes.json();
     }
   } catch (e) {
     if (msg) msg.textContent = `Error al leer PC: ${e.message}`;
@@ -206,6 +447,24 @@ async function runPcStressTest(seconds = 3) {
     if (msg) msg.textContent = json.summary || 'Prueba completada.';
   } catch (e) {
     state.stressResult = { ok: false, summary: `Error: ${e.message}` };
+  }
+  renderTab();
+}
+
+async function pingBluetoothDevice(mac) {
+  const msg = document.getElementById('connectStatusMsg');
+  if (!state.agentOnline) return;
+  if (msg) msg.textContent = `Enviando señal de prueba Bluetooth a ${mac}...`;
+  try {
+    const res = await fetch(`${AGENT_URL}/api/bluetooth/ping`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mac })
+    });
+    state.btTestResult = await res.json();
+    if (msg) msg.textContent = `Prueba Bluetooth completada para ${mac}.`;
+  } catch (e) {
+    state.btTestResult = { ok: false, mac, output: e.message };
   }
   renderTab();
 }
@@ -264,7 +523,7 @@ async function scanNetworkHosts() {
     if (msg) msg.textContent = 'Agente local desconectado para escanear la red.';
     return;
   }
-  if (msg) msg.textContent = 'Buscando equipos en la red local y puerto ADB 5555...';
+  if (msg) msg.textContent = 'Buscando equipos en la red local, ARP, DNS y puertos...';
   try {
     const res = await fetch(`${AGENT_URL}/api/network/scan`);
     const json = await res.json();
@@ -312,35 +571,6 @@ async function connectAdbByIp(ip) {
   }
 }
 
-function readBrowserGamepads() {
-  const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-  const active = [];
-  for (let i = 0; i < pads.length; i++) {
-    const gp = pads[i];
-    if (!gp) continue;
-    const axes = (gp.axes || []).map((a, idx) => `Eje${idx}: ${a.toFixed(2)}`);
-    const maxDrift = (gp.axes || []).reduce((acc, a) => Math.max(acc, Math.abs(a)), 0);
-    const pressedButtons = (gp.buttons || [])
-      .map((b, idx) => (b.pressed ? `B${idx}` : null))
-      .filter(Boolean);
-    const wearEstimate =
-      maxDrift > 0.18
-        ? 'Desgaste/drift notable en reposo (potenciómetros de carbono sensibles a uso)'
-        : maxDrift > 0.06
-          ? 'Ligera desviación en reposo (vigilar potenciómetros de carbono)'
-          : 'Centrado estable en reposo (sin drift apreciable en esta muestra; vida útil restante depende de horas de uso en carbono)';
-
-    active.push({
-      index: gp.index,
-      id: gp.id,
-      axesText: axes.length ? axes.join(' | ') : 'Sin ejes',
-      buttonsText: pressedButtons.length ? pressedButtons.join(', ') : 'Ninguno presionado',
-      wearEstimate
-    });
-  }
-  return active;
-}
-
 function renderModeStatus() {
   const dot = document.getElementById('modeDot');
   const title = document.getElementById('modeTitle');
@@ -360,10 +590,10 @@ function renderModeStatus() {
 function renderHero() {
   const hero = document.getElementById('heroCard');
   const meta = {
-    pc: ['Esta Computadora', 'Hardware, kernel, particiones, red, batería y prueba de estrés CPU'],
+    pc: ['Esta Computadora', 'Hardware, kernel, auditoría interna, audio/pantalla y prueba de estrés CPU'],
     android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de vibración vía ADB'],
-    switch: ['Nintendo Switch y Controles', 'Modo Switch, consulta de kernel/USB y calibración de controles/Joy-Con'],
-    tv: ['Smart TV / Fire TV (ADB IP)', 'Escaneo de red local y conexión ADB por IP:5555'],
+    switch: ['Nintendo Switch, Controles y Bluetooth', 'Modo Switch, simulador visual de Joy-Con y dispositivos Bluetooth'],
+    tv: ['Smart TV / Fire TV (ADB IP)', 'Escaneo de red local (ARP/DNS/puertos) y conexión ADB por IP:5555'],
     ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
   };
   const [title, sub] = meta[state.device] || meta.pc;
@@ -371,7 +601,7 @@ function renderHero() {
   document.getElementById('deviceSubheading').textContent = sub;
 
   const cur = state.devices[state.device];
-  const hasActive = state.device === 'switch' ? (cur.connected || state.controllers.length > 0) : cur.connected;
+  const hasActive = state.device === 'switch' ? (cur.connected || state.controllers.length > 0 || state.bluetoothDevices.length > 0) : cur.connected;
 
   const statusBadge = hasActive
     ? `<span class="badge ok">Detectado</span>`
@@ -379,8 +609,8 @@ function renderHero() {
 
   const displayName = cur.connected
     ? (cur.data?.model || cur.data?.name || cur.data?.label || title)
-    : (state.device === 'switch' && state.controllers.length > 0
-        ? `Control(es) detectado(s) (${state.controllers.length})`
+    : (state.device === 'switch' && (state.controllers.length > 0 || state.bluetoothDevices.length > 0)
+        ? `Controles / BT detectados (${state.controllers.length + state.bluetoothDevices.length})`
         : `Sin ${title} conectado`);
 
   hero.innerHTML = `
@@ -404,7 +634,7 @@ function renderHero() {
       inspectAdbDevice(cur.serial, state.device);
     } else if (state.device === 'switch') {
       state.switchCheckNote =
-        'Consulta realizada: por USB sin homebrew/CFW activo, la Switch no expone su kernel directamente; el agente muestra su estado USB/RCM y controles.';
+        'Consulta realizada: en modo Stock (057e:2000) la Switch bloquea la lectura del kernel por USB; si entras en RCM (0955:7321) o modo homebrew USB (como DBI), vuelve a pulsar Analizar a Fondo.';
       pollAgentAndDevices();
     } else {
       scanNetworkHosts();
@@ -533,9 +763,12 @@ function renderAndroidTab(d) {
     <div class="card">
       <div class="card-title">Diagnóstico Activo y Pruebas de Hardware</div>
       <p class="subtitle" style="margin-bottom:10px;">
-        Ejecuta una prueba real de vibración sobre el teléfono conectado por ADB para comprobar su actuador háptico:
+        Ejecuta pruebas sobre el dispositivo conectado por ADB:
       </p>
-      <button class="btn btn-primary btn-sm" id="runVibrateTestBtn">Probar Vibración (350 ms)</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" id="runVibrateTestBtn">Probar Vibración (350 ms)</button>
+        <button class="btn btn-accent btn-sm" id="openScreenTestBtn">Probar Colores de Pantalla</button>
+      </div>
       ${vibHtml}
     </div>
   `;
@@ -545,24 +778,31 @@ function renderSwitchAndControllersTab() {
   const sw = state.devices.switch;
   const info = sw?.data?.switchModeInfo;
   const ctrlList = state.controllers || [];
-  const pads = readBrowserGamepads();
+  const btList = state.bluetoothDevices || [];
 
   const ctrlRows = ctrlList.length
     ? ctrlList.map((c, idx) => [
         `Control #${idx + 1} (${c.transport})`,
-        `${c.name} ${c.id ? `[${c.id}]` : ''} ${c.handlers ? `(${c.handlers})` : ''}`
+        `${c.name} ${c.id ? `[${c.id}]` : ''} ${c.batteryPercent != null ? `| Bat: ${c.batteryPercent}%` : ''}`
       ])
-    : [['Controles / Joy-Con en SO', 'Ningún mando detectado por USB/Bluetooth/input en el agente']];
+    : [['Controles / Joy-Con detectados en SO', 'Ningún mando detectado por USB/Bluetooth en este momento']];
 
-  const padRows = pads.length
-    ? pads.map((p) => [
-        `Gamepad #${p.index}: ${p.id}`,
-        `Ejes: ${p.axesText} | Botones: ${p.buttonsText} | Estimación: ${p.wearEstimate}`
-      ])
-    : [[
-        'Calibración / Drift en navegador',
-        'Vincula el control por Bluetooth/USB y mueve un stick o pulsa un botón para leer ejes en vivo; luego haz clic en "Leer Ejes / Drift".'
-      ]];
+  const btRowsHtml = btList.length
+    ? btList
+        .map(
+          (b) => `
+          <div class="kv-row">
+            <span class="kv-key">${b.name} (${b.mac}) — ${b.connected ? 'Conectado' : 'Vinculado'} ${b.batteryPercent != null ? `| Bat: ${b.batteryPercent}%` : ''}</span>
+            <span class="kv-val"><button class="btn btn-accent btn-sm bt-ping-btn" data-mac="${b.mac}">Probar Señal BT</button></span>
+          </div>
+        `
+        )
+        .join('')
+    : `<div class="kv-row"><span class="kv-key">Dispositivos Bluetooth</span><span class="kv-val">No se detectaron dispositivos Bluetooth vinculados en bluetoothctl</span></div>`;
+
+  const btPingHtml = state.btTestResult
+    ? `<div class="diag-item" style="margin-top:10px;"><h4>Respuesta Bluetooth (${state.btTestResult.mac})</h4><pre style="white-space:pre-wrap;font-size:12px;">${state.btTestResult.output}</pre></div>`
+    : '';
 
   if (state.tab === 'system') {
     return `
@@ -572,7 +812,7 @@ function renderSwitchAndControllersTab() {
           ['Estado USB Switch', sw.connected ? 'Conectada' : 'No conectada por USB'],
           ['Modo detectado', info ? info.mode : 'Sin consola Switch conectada'],
           ['Acceso a kernel de la Switch', info ? info.kernelAccess : 'Sin consola conectada'],
-          ['Nota de consulta', state.switchCheckNote || (info ? info.detail : 'Conecta la Switch para inspeccionar su modo USB.')]
+          ['Detalle técnico', state.switchCheckNote || (info ? info.detail : 'Conecta la Switch para inspeccionar su modo USB.')]
         ])}
       </div>
     `;
@@ -581,32 +821,61 @@ function renderSwitchAndControllersTab() {
   if (state.tab === 'hardware') {
     return `
       <div class="card">
-        <div class="card-title">Hardware Switch, Controles y Diagnóstico de Joysticks</div>
+        <div class="card-title">Hardware Switch, Controles y Bluetooth</div>
         ${kvRows([
           ['ID USB Switch', sw.connected ? `${sw.vid}:${sw.pid}` : 'No conectada'],
           ['Certeza de modo', info ? info.confidence : 'No aplica'],
-          ...ctrlRows,
-          ...padRows
+          ...ctrlRows
         ])}
         <div style="margin-top:12px;">
-          <button class="btn btn-primary btn-sm" id="refreshGamepadBtn">Leer Ejes / Drift / Botones</button>
+          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Visual de Joy-Con / Control</button>
         </div>
       </div>
+      <div class="card" style="margin-top:12px;">
+        <div class="card-title">Dispositivos Bluetooth Detectados</div>
+        <div class="kv-list">${btRowsHtml}</div>
+        ${btPingHtml}
+      </div>
+    `;
+  }
+
+  if (state.tab === 'battery') {
+    const btBat = btList.filter((b) => b.batteryPercent != null).map((b) => [`Batería ${b.name}`, `${b.batteryPercent}%`]);
+    return `
+      <div class="card">
+        <div class="card-title">Batería de Switch y Controles</div>
+        ${kvRows([
+          ['Batería interna consola Switch', sw.connected ? 'No expuesta por USB estándar de Nintendo (requiere homebrew/CFW activo)' : 'Consola no conectada'],
+          ...(btBat.length ? btBat : [['Batería controles Bluetooth', 'Ningún control Bluetooth reportó porcentaje en este momento']])
+        ])}
+      </div>
+    `;
+  }
+
+  if (state.tab === 'network') {
+    return `
+      <div class="card">
+        <div class="card-title">Red Wi-Fi de Switch y Escaneo Local</div>
+        ${kvRows([
+          ['Wi-Fi interna de la Switch', sw.connected ? 'No accesible desde USB estándar (el SO de Switch no expone el SSID al host USB)' : 'Consola no conectada'],
+          ['Alternativa de red', 'Puedes escanear la red local abajo para ver si la consola o un servidor FTP/nxlink responde por IP.']
+        ])}
+      </div>
+      ${renderNetworkScanCard()}
     `;
   }
 
   if (state.tab === 'diagnostics') {
     return `
       <div class="card">
-        <div class="card-title">Pruebas Guiadas de Switch y Controles (Calibración, Drift, Pantalla y Sonido)</div>
-        ${kvRows([
-          ['Potenciómetros de carbono (Joy-Con / Mandos)', 'No tienen contador exacto de ciclos en fábrica; se evalúa desviación del centro (drift) y estabilidad de ejes al moverlos.'],
-          ['Prueba de pantalla Switch', 'Verifica en la consola (Configuración -> Pantalla / Colores) o en modo portátil que no haya píxeles muertos, líneas o manchas térmicas.'],
-          ['Prueba de sonido / audio', 'Comprueba altavoces integrados y salida de auriculares/dock con audio de prueba.'],
-          ...padRows
-        ])}
-        <div style="margin-top:12px;">
-          <button class="btn btn-primary btn-sm" id="refreshGamepadBtn">Actualizar Lectura de Control</button>
+        <div class="card-title">Pruebas Interactivas de Joy-Con, Pantalla y Sonido</div>
+        <p class="subtitle" style="margin-bottom:10px;">
+          Abre la pantalla interactiva del Joy-Con para mover sticks y botones en tiempo real o prueba pantalla y sonido:
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Simulador Visual Joy-Con / Control</button>
+          <button class="btn btn-accent btn-sm" id="openScreenTestBtn">Probar Pantalla (Colores RGB)</button>
+          <button class="btn btn-ghost btn-sm" id="testAudioBothBtn">Probar Sonido Estéreo</button>
         </div>
       </div>
     `;
@@ -614,17 +883,21 @@ function renderSwitchAndControllersTab() {
 
   return `
     <div class="card">
-      <div class="card-title">Panel Switch y Controles / Joy-Con</div>
+      <div class="card-title">Panel Switch, Controles y Bluetooth</div>
       ${kvRows([
         ['Estado USB Switch', sw.connected ? 'Conectada' : 'No conectada por USB'],
         ['Modo / Diagnóstico Switch', info ? info.mode : 'Sin consola Switch conectada'],
-        ['Detalle técnico', info ? info.detail : 'Conecta una Switch por USB (o vincula un control/Joy-Con) para revisar su estado.'],
-        ...ctrlRows,
-        ...padRows
+        ['Detalle técnico', info ? info.detail : 'Conecta una Switch por USB o vincula un control/Joy-Con.'],
+        ...ctrlRows
       ])}
-      <div style="margin-top:12px;">
-        <button class="btn btn-primary btn-sm" id="refreshGamepadBtn">Leer Ejes / Drift / Botones</button>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Visual de Joy-Con / Control</button>
       </div>
+    </div>
+    <div class="card" style="margin-top:12px;">
+      <div class="card-title">Dispositivos Bluetooth</div>
+      <div class="kv-list">${btRowsHtml}</div>
+      ${btPingHtml}
     </div>
   `;
 }
@@ -636,9 +909,12 @@ function renderNetworkScanCard() {
   const htmlRows = hosts.length
     ? hosts
         .map(
-          (h, i) => `
+          (h) => `
           <div class="kv-row">
-            <span class="kv-key">${h.ip} — ${h.roleLabel}</span>
+            <span class="kv-key">
+              <strong>${h.ip}</strong> (${h.hostname}) — MAC: ${h.mac} | ${h.roleLabel}<br/>
+              <small class="subtitle">Puertos abiertos: ${h.openPorts?.length ? h.openPorts.join(', ') : 'Ninguno de los sondeados'}</small>
+            </span>
             <span class="kv-val">
               ${
                 h.canAdbConnect
@@ -650,11 +926,11 @@ function renderNetworkScanCard() {
         `
         )
         .join('')
-    : `<div class="kv-row"><span class="kv-key">Escaneo de red</span><span class="kv-val">Pulsa "Escanear Red Local" para buscar equipos y puerto ADB 5555.</span></div>`;
+    : `<div class="kv-row"><span class="kv-key">Escaneo de red</span><span class="kv-val">Pulsa "Escanear Red Local" para buscar equipos, MACs, nombres y puertos.</span></div>`;
 
   return `
     <div class="card" style="margin-top:12px;">
-      <div class="card-title">Descubrimiento en Red Local (Smart TV / Fire TV Stick / ADB)</div>
+      <div class="card-title">Descubrimiento en Red Local (ARP, DNS, Puertos y ADB)</div>
       <p class="subtitle" style="margin-bottom:10px;">
         Subred: <strong>${valOrMissing(scan?.subnet)}</strong> | IP local: <strong>${valOrMissing(scan?.localIp)}</strong>
       </p>
@@ -664,14 +940,47 @@ function renderNetworkScanCard() {
   `;
 }
 
+function bindDynamicButtons() {
+  const vibBtn = document.getElementById('runVibrateTestBtn');
+  if (vibBtn) {
+    const cur = state.devices[state.device];
+    vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
+  }
+  const simBtn = document.getElementById('openCtrlSimBtn');
+  if (simBtn) simBtn.onclick = openControllerSimulatorModal;
+
+  const scrBtn = document.getElementById('openScreenTestBtn');
+  if (scrBtn) scrBtn.onclick = openScreenTestOverlay;
+
+  const audL = document.getElementById('testAudioLeftBtn');
+  if (audL) audL.onclick = () => playStereoSpeakerTest('left');
+  const audR = document.getElementById('testAudioRightBtn');
+  if (audR) audR.onclick = () => playStereoSpeakerTest('right');
+  const audB = document.getElementById('testAudioBothBtn');
+  if (audB) audB.onclick = () => playStereoSpeakerTest('both');
+
+  const scanBtn = document.getElementById('scanNetBtn');
+  if (scanBtn) scanBtn.onclick = scanNetworkHosts;
+
+  document.querySelectorAll('.net-connect-btn').forEach((b) => {
+    b.onclick = () => connectAdbByIp(b.dataset.ip);
+  });
+
+  document.querySelectorAll('.bt-ping-btn').forEach((b) => {
+    b.onclick = () => pingBluetoothDevice(b.dataset.mac);
+  });
+
+  const stressBtn = document.getElementById('runPcStressBtn');
+  if (stressBtn) stressBtn.onclick = () => runPcStressTest(3);
+}
+
 function renderTab() {
   const container = document.getElementById('tabView');
   const cur = state.devices[state.device];
 
   if (state.device === 'switch') {
     container.innerHTML = renderSwitchAndControllersTab();
-    const gpBtn = document.getElementById('refreshGamepadBtn');
-    if (gpBtn) gpBtn.onclick = () => renderTab();
+    bindDynamicButtons();
     return;
   }
 
@@ -685,11 +994,7 @@ function renderTab() {
       </div>
       ${renderNetworkScanCard()}
     `;
-    const btn = document.getElementById('scanNetBtn');
-    if (btn) btn.onclick = scanNetworkHosts;
-    document.querySelectorAll('.net-connect-btn').forEach((b) => {
-      b.onclick = () => connectAdbByIp(b.dataset.ip);
-    });
+    bindDynamicButtons();
     return;
   }
 
@@ -711,23 +1016,13 @@ function renderTab() {
       </div>
       ${state.device === 'tv' ? renderNetworkScanCard() : ''}
     `;
-    const btn = document.getElementById('scanNetBtn');
-    if (btn) btn.onclick = scanNetworkHosts;
-    document.querySelectorAll('.net-connect-btn').forEach((b) => {
-      b.onclick = () => connectAdbByIp(b.dataset.ip);
-    });
+    bindDynamicButtons();
     return;
   }
 
   if (state.device === 'android' || state.device === 'tv') {
     container.innerHTML = renderAndroidTab(cur.data) + (state.device === 'tv' ? renderNetworkScanCard() : '');
-    const vibBtn = document.getElementById('runVibrateTestBtn');
-    if (vibBtn) vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
-    const btn = document.getElementById('scanNetBtn');
-    if (btn) btn.onclick = scanNetworkHosts;
-    document.querySelectorAll('.net-connect-btn').forEach((b) => {
-      b.onclick = () => connectAdbByIp(b.dataset.ip);
-    });
+    bindDynamicButtons();
     return;
   }
 
@@ -767,6 +1062,17 @@ function renderTab() {
         ['Zonas térmicas', thermText]
       ])}</div>`;
     } else if (state.tab === 'system') {
+      const auditHtml = state.pcAudit
+        ? `
+          <div class="card" style="margin-top:12px;">
+            <div class="card-title">Auditoría Interna (Procesos, Puertos Locales y Módulos Kernel)</div>
+            <p class="subtitle"><strong>Procesos con mayor CPU:</strong></p>
+            <pre style="white-space:pre-wrap;font-size:11px;margin:6px 0;">${state.pcAudit.topProcs}</pre>
+            <p class="subtitle"><strong>Puertos en escucha:</strong></p>
+            <pre style="white-space:pre-wrap;font-size:11px;margin:6px 0;">${state.pcAudit.listeningPorts}</pre>
+          </div>
+        `
+        : '';
       container.innerHTML = `<div class="card"><div class="card-title">Kernel y Sistema Operativo</div>${kvRows([
         ['Hostname', valOrMissing(d.name)],
         ['Plataforma / Arch', `${valOrMissing(d.platform)} / ${valOrMissing(d.arch)}`],
@@ -774,7 +1080,7 @@ function renderTab() {
         ['Kernel corto', valOrMissing(d.os?.kernel)],
         ['Kernel (/proc/version)', valOrMissing(d.os?.kernelFull)],
         ['Uname (uname -a)', valOrMissing(d.os?.uname)]
-      ])}</div>`;
+      ])}</div>${auditHtml}`;
     } else if (state.tab === 'battery') {
       container.innerHTML = `<div class="card"><div class="card-title">Energía / Batería</div>${kvRows([
         ['Tiene batería', d.battery?.hasBattery ? 'Sí' : 'No'],
@@ -790,31 +1096,30 @@ function renderTab() {
         ['MAC', valOrMissing(d.network?.mac)],
         ['Velocidad', d.network?.speedMbps ? `${d.network.speedMbps} Mbps` : 'No reportado']
       ])}</div>` + renderNetworkScanCard();
-      const btn = document.getElementById('scanNetBtn');
-      if (btn) btn.onclick = scanNetworkHosts;
-      document.querySelectorAll('.net-connect-btn').forEach((b) => {
-        b.onclick = () => connectAdbByIp(b.dataset.ip);
-      });
+      bindDynamicButtons();
     } else {
       const stressHtml = state.stressResult
         ? `<div class="diag-item" style="margin-top:12px;"><h4>Resultado de prueba de estrés CPU</h4><p>${valOrMissing(state.stressResult.summary)}</p></div>`
         : '';
       container.innerHTML = `
         <div class="card">
-          <div class="card-title">Diagnóstico y Prueba de Estrés / Calentamiento de PC</div>
+          <div class="card-title">Suite de Pruebas de Hardware de PC (CPU, Altavoces, Pantalla y Controles)</div>
           ${kvRows([
             ['Temperatura CPU actual', d.cpu?.tempC != null ? `${d.cpu.tempC}°C` : 'No reportada por sensores del SO'],
             ['Uso RAM actual', d.memory?.usedPercent != null ? `${d.memory.usedPercent}%` : 'No reportado'],
             ['Batería / Ciclos', valOrMissing(d.battery?.cycleNote)]
           ])}
-          <div style="margin-top:12px;">
-            <button class="btn btn-primary btn-sm" id="runPcStressBtn">Ejecutar Prueba Estrés CPU (3s)</button>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm" id="runPcStressBtn">Estrés CPU (3s)</button>
+            <button class="btn btn-accent btn-sm" id="testAudioLeftBtn">Altavoz Izquierdo (L)</button>
+            <button class="btn btn-accent btn-sm" id="testAudioRightBtn">Altavoz Derecho (R)</button>
+            <button class="btn btn-ghost btn-sm" id="openScreenTestBtn">Probar Pantalla (RGB)</button>
+            <button class="btn btn-ghost btn-sm" id="openCtrlSimBtn">Simulador Joy-Con / Control</button>
           </div>
           ${stressHtml}
         </div>
       `;
-      const stressBtn = document.getElementById('runPcStressBtn');
-      if (stressBtn) stressBtn.onclick = () => runPcStressTest(3);
+      bindDynamicButtons();
     }
     return;
   }
@@ -825,7 +1130,7 @@ function renderTab() {
 function renderConnectBar() {
   const bar = document.getElementById('connectBar');
   bar.innerHTML = `
-    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Fire TV / Android (ej. 192.168.1.120)" />
+    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Fire TV / Android (ej. 192.168.0.122)" />
     <button class="btn btn-accent" id="connectAdbIpBtn">Conectar ADB IP (:5555)</button>
     <span class="subtitle" id="connectStatusMsg">Listo.</span>
   `;
@@ -879,7 +1184,7 @@ document.getElementById('analyzeBtn').addEventListener('click', async () => {
     await inspectAdbDevice(cur.serial, state.device);
   } else if (state.device === 'switch') {
     state.switchCheckNote =
-      'Consulta realizada: por USB sin homebrew/CFW activo, la Switch no expone su kernel directamente; el agente muestra su estado USB/RCM y controles.';
+      'Consulta realizada: en modo Stock (057e:2000) la Switch bloquea la lectura del kernel por USB; si entras en RCM (0955:7321) o modo homebrew USB (como DBI), vuelve a pulsar Analizar a Fondo.';
     await pollAgentAndDevices();
   } else {
     await analyzePc();
