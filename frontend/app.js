@@ -172,6 +172,53 @@ server.listen(PORT, HOST, () => {
 });
 `;
 
+function escapeHtmlAttr(str) {
+  return String(str)
+    .replace(/&/g, '&')
+    .replace(/"/g, '"')
+    .replace(/</g, '<')
+    .replace(/>/g, '>');
+}
+
+function renderCopyCodeBlock(codeText) {
+  return `
+    <div style="margin-top:8px;border:1px solid #334155;border-radius:10px;background:#050811;overflow:hidden;">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#0f172a;border-bottom:1px solid #1e293b;">
+        <span style="font-size:11px;color:#93c5fd;font-weight:bold;">COMANDO LISTO PARA PEGAR</span>
+        <button type="button" class="btn btn-primary btn-sm copy-cmd-btn" data-cmd="${escapeHtmlAttr(codeText)}">Copiar código</button>
+      </div>
+      <pre style="white-space:pre-wrap;font-size:12px;padding:10px;margin:0;color:#f8fafc;background:rgba(56,189,248,0.08);text-decoration:underline;text-underline-offset:3px;">${escapeHtmlAttr(codeText)}</pre>
+    </div>
+  `;
+}
+
+function bindCopyButtons(container) {
+  container.querySelectorAll('.copy-cmd-btn').forEach((btn) => {
+    btn.onclick = async () => {
+      const cmd = btn.getAttribute('data-cmd') || '';
+      try {
+        await navigator.clipboard.writeText(cmd);
+      } catch (_) {
+        const ta = document.createElement('textarea');
+        ta.value = cmd;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      const prev = btn.textContent;
+      btn.textContent = '¡Copiado!';
+      btn.style.background = '#22c55e';
+      btn.style.color = '#000';
+      setTimeout(() => {
+        btn.textContent = prev;
+        btn.style.background = '';
+        btn.style.color = '';
+      }, 1500);
+    };
+  });
+}
+
 function downloadAgentFile() {
   const blob = new Blob([PORTABLE_AGENT_CODE], { type: 'application/javascript;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -191,46 +238,64 @@ function openQuickGuideModal() {
     modal.id = 'agentQuickGuideModal';
     modal.className = 'modal-backdrop';
     modal.innerHTML = `
-      <div class="modal-card" style="max-width:820px;width:95%;max-height:88vh;overflow-y:auto;">
+      <div class="modal-card" style="max-width:840px;width:95%;max-height:88vh;overflow-y:auto;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <h3>Guía Paso a Paso — Descargar y Ejecutar Agente Local</h3>
+          <h3>Guía Súper Fácil — Cómo Descargar y Encender el Agente</h3>
           <button class="btn btn-ghost btn-sm" id="closeQuickGuideBtn">Cerrar</button>
         </div>
+
         <p class="subtitle" style="margin-bottom:12px;">
-          <strong>omni-agent.js</strong> es un archivo de texto con código JavaScript para Node.js. No se ejecuta haciendo doble clic: se abre desde una terminal apuntando al archivo.
+          Piensa en <strong>omni-agent.js</strong> como el ayudante que vive en tu computadora para que la página pueda leer tu equipo. Tú solo presiona <strong>Descargar Agente</strong>, copia el comando que te toca con el botón <strong>Copiar código</strong> y pégalo en tu terminal.
         </p>
 
-        <div class="card" style="padding:12px;margin-bottom:10px;">
+        <div class="card" style="padding:12px;margin-bottom:12px;">
           <div class="card-title">1. Linux basado en Ubuntu / Debian (Ubuntu, Linux Mint, Pop!_OS, Zorin)</div>
-          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;">Paso 1: Haz clic en "Descargar Agente" para guardar omni-agent.js en tu carpeta de Descargas.
-Paso 2: Abre una terminal y actualiza/instala Node.js:
-  sudo apt update && sudo apt install -y nodejs
-Paso 3: Entra a tu carpeta de Descargas y ejecuta el agente:
-  cd ~/Descargas && node omni-agent.js
-Paso 4: Deja esa ventana de terminal abierta (escucha en http://127.0.0.1:3000) y regresa a esta página.</pre>
-        </div>
-
-        <div class="card" style="padding:12px;margin-bottom:10px;">
-          <div class="card-title">2. Linux basado en Arch (Arch Linux, EndeavourOS, Manjaro, Garuda)</div>
-          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;">Paso 1: Haz clic en "Descargar Agente" para guardar omni-agent.js en tu carpeta de Descargas.
-Paso 2: Abre una terminal e instala Node.js:
-  sudo pacman -S --needed nodejs
-Paso 3: Entra a tu carpeta de Descargas y arranca el agente:
-  cd ~/Descargas && node omni-agent.js
-Paso 4: Mantén la terminal abierta mientras usas el panel web.</pre>
+          <p class="subtitle" style="margin-top:6px;">
+            <strong>A)</strong> Haz clic en <strong>Descargar Agente</strong>. Se guardará <code>omni-agent.js</code> en tu carpeta de Descargas.<br/>
+            <strong>B)</strong> Abre la terminal de tu computadora. Primero instala Node.js si aún no lo tienes:
+          </p>
+          ${renderCopyCodeBlock('sudo apt update && sudo apt install -y nodejs')}
+          <p class="subtitle" style="margin-top:8px;">
+            <strong>C)</strong> Ahora entra a tu carpeta de Descargas y prende el agente:
+          </p>
+          ${renderCopyCodeBlock('cd ~/Descargas && node omni-agent.js')}
+          <p class="subtitle" style="margin-top:8px;">
+            <strong>D)</strong> Deja esa ventanita de terminal abierta mientras usas la página (si dice que está corriendo en <code>http://127.0.0.1:3000</code>, ya quedó listo).
+          </p>
         </div>
 
         <div class="card" style="padding:12px;margin-bottom:12px;">
-          <div class="card-title">3. Windows (10 / 11)</div>
-          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;">Paso 1: Descarga omni-agent.js desde el botón "Descargar Agente". Al ser un archivo .js, si lo abres directo con doble clic Windows suele mostrarlo en el Bloc de notas o preguntar con qué abrirlo: eso es normal, ciérralo o úsalo solo para revisarlo.
-Paso 2: Instala Node.js LTS si aún no lo tienes:
-  Abre PowerShell y corre: winget install OpenJS.NodeJS.LTS
-  (Si ya lo tenías abierto, cierra PowerShell y abre una ventana nueva para que reconozca el comando node).
-Paso 3: En PowerShell, ve a tu carpeta de Descargas y ejecuta el archivo directamente:
-  cd $HOME\\Downloads
-  node .\\omni-agent.js
-Paso 4: No cierres esa ventana mientras uses la web; si el puerto 3000 está ocupado, ciérralo o usa otro puerto con:
-  $env:PORT=3001; node .\\omni-agent.js</pre>
+          <div class="card-title">2. Linux basado en Arch (Arch Linux, EndeavourOS, Manjaro, Garuda)</div>
+          <p class="subtitle" style="margin-top:6px;">
+            <strong>A)</strong> Haz clic en <strong>Descargar Agente</strong> para guardar <code>omni-agent.js</code> en Descargas.<br/>
+            <strong>B)</strong> Abre tu terminal e instala Node.js si no lo tienes instalado:
+          </p>
+          ${renderCopyCodeBlock('sudo pacman -S --needed nodejs')}
+          <p class="subtitle" style="margin-top:8px;">
+            <strong>C)</strong> Entra a tu carpeta de Descargas y arranca el agente:
+          </p>
+          ${renderCopyCodeBlock('cd ~/Descargas && node omni-agent.js')}
+          <p class="subtitle" style="margin-top:8px;">
+            <strong>D)</strong> No cierres la terminal mientras usas el panel web.
+          </p>
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:12px;">
+          <div class="card-title">3. Windows (10 / 11) — Qué hacer paso a paso</div>
+          <p class="subtitle" style="margin-top:6px;">
+            <strong>A)</strong> Haz clic en <strong>Descargar Agente</strong>. Se guardará el archivo <code>omni-agent.js</code> en tu carpeta <strong>Descargas</strong>.<br/>
+            <strong>B)</strong> <em>Importante:</em> No necesitas abrir el archivo con doble clic ni copiar su código a mano. Si le das doble clic y se abre el Bloc de notas, solo ciérralo.<br/>
+            <strong>C)</strong> Abre el menú inicio de Windows, escribe <strong>PowerShell</strong> y ábrelo. Si no tienes Node.js, instálalo con este comando:
+          </p>
+          ${renderCopyCodeBlock('winget install OpenJS.NodeJS.LTS')}
+          <p class="subtitle" style="margin-top:8px;">
+            <strong>D)</strong> Si acabas de instalar Node.js, cierra PowerShell y abre una ventana nueva de <strong>PowerShell</strong>. Luego ve a Descargas y ejecuta el agente:
+          </p>
+          ${renderCopyCodeBlock('cd $HOME\\Downloads; node .\\omni-agent.js')}
+          <p class="subtitle" style="margin-top:8px;">
+            <strong>E)</strong> Déjalo abierto mientras revisas la página. Si el puerto 3000 ya estaba ocupado, puedes correrlo en el 3001 con:
+          </p>
+          ${renderCopyCodeBlock('$env:PORT=3001; node .\\omni-agent.js')}
         </div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
@@ -242,6 +307,7 @@ Paso 4: No cierres esa ventana mientras uses la web; si el puerto 3000 está ocu
     document.body.appendChild(modal);
     document.getElementById('closeQuickGuideBtn').onclick = () => modal.classList.add('hidden');
     document.getElementById('modalDownloadAgentBtn').onclick = downloadAgentFile;
+    bindCopyButtons(modal);
   }
   modal.classList.remove('hidden');
 }
