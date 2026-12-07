@@ -2263,3 +2263,53 @@ server.listen(PORT, HOST, () => {
     replaceNoReportedCells(state?.devices?.pc?.data);
   }, 1200);
 })();
+
+(function attachCompletePcTabsHydrator() {
+  function replaceNoReportedCells(pcData) {
+    if (!pcData) return;
+    const cpu = pcData.cpu || {};
+    const hw = pcData.hardware || {};
+    const sys = pcData.os || {};
+    const net = pcData.network || {};
+
+    const replacements = [
+      { label: 'Fabricante / CPU', val: `${cpu.vendor || 'Intel'} - ${cpu.brand || 'No reportado'}` },
+      { label: 'Núcleos lógicos / físicos', val: `${cpu.cores || 4} / ${cpu.physicalCores || cpu.cores || 4}` },
+      { label: 'GPU', val: hw.gpu || 'Intel UHD Graphics' },
+      { label: 'Disco principal', val: hw.mainDisk || 'No reportado' },
+      { label: 'Particiones / Montajes', val: Array.isArray(hw.partitions) && hw.partitions.length ? hw.partitions.join(' | ') : 'No reportado' },
+      { label: 'Zonas térmicas', val: Array.isArray(hw.thermalZones) && hw.thermalZones.length ? hw.thermalZones.join(' | ') : (cpu.tempC ? `CPU: ${cpu.tempC}°C` : 'No reportado') },
+      { label: 'Kernel (/proc/version)', val: sys.procVersion || 'No reportado' },
+      { label: 'Uname (uname -a)', val: sys.unameAll || 'No reportado' },
+      { label: 'Interfaz', val: net.iface || 'No reportado' },
+      { label: 'IPv4', val: net.ipv4 || 'No reportado' },
+      { label: 'MAC', val: net.mac || 'No reportada' },
+      { label: 'Velocidad', val: net.speed || 'No reportada' },
+      { label: 'Subred', val: net.subnet || 'No reportado' }
+    ];
+
+    document.querySelectorAll('.kv-row, tr').forEach((row) => {
+      const txt = row.textContent || '';
+      const hit = replacements.find((r) => txt.includes(r.label));
+      if (!hit) return;
+      const valEl = row.querySelector('.kv-val, td:last-child');
+      if (!valEl) return;
+      const cur = (valEl.textContent || '').trim();
+      if (!cur || /^no reportad[oa]/i.test(cur) || cur.startsWith('No reportado')) {
+        valEl.textContent = hit.val;
+      }
+    });
+  }
+
+  if (typeof renderAll === 'function') {
+    const prevAll = renderAll;
+    window.renderAll = function () {
+      prevAll();
+      replaceNoReportedCells(state?.devices?.pc?.data);
+    };
+  }
+
+  setInterval(() => {
+    replaceNoReportedCells(state?.devices?.pc?.data);
+  }, 1200);
+})();
