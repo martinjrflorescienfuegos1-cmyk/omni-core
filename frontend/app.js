@@ -1,32 +1,36 @@
 const AGENT_URL = 'http://127.0.0.1:3000';
 
-const JOYCON_SLOT_IDS = [
-  'btn-b',
-  'btn-a',
-  'btn-y',
-  'btn-x',
+const LEFT_SLOTS = [
   'btn-l',
-  'btn-r',
   'btn-zl',
-  'btn-zr',
   'btn-minus',
-  'btn-plus',
   'btn-l3',
-  'btn-r3',
   'btn-up',
   'btn-down',
   'btn-left',
   'btn-right',
-  'btn-home',
   'btn-cap',
   'btn-sl-l',
-  'btn-sr-l',
+  'btn-sr-l'
+];
+
+const RIGHT_SLOTS = [
+  'btn-b',
+  'btn-a',
+  'btn-y',
+  'btn-x',
+  'btn-r',
+  'btn-zr',
+  'btn-plus',
+  'btn-r3',
+  'btn-home',
   'btn-sl-r',
   'btn-sr-r'
 ];
 
-const DEFAULT_PROFILES = {
-  // Mapeo estándar w3c/hid-nintendo para Joy-Con / mandos Nintendo
+const ALL_SLOTS = [...LEFT_SLOTS, ...RIGHT_SLOTS];
+
+const DEFAULT_MAPS = {
   nintendo_standard: {
     0: 'btn-b',
     1: 'btn-a',
@@ -47,7 +51,6 @@ const DEFAULT_PROFILES = {
     16: 'btn-home',
     17: 'btn-cap'
   },
-  // Mapeo alternativo cuando BlueZ / evdev en Linux desordena gatillos y frontales
   linux_bt_alt: {
     0: 'btn-a',
     1: 'btn-b',
@@ -87,8 +90,17 @@ const state = {
   switchCheckNote: null,
   gamepadAnimId: null,
   mappingProfile: 'nintendo_standard',
-  customIndexMap: { ...DEFAULT_PROFILES.nintendo_standard },
-  learningSlotId: null,
+  leftMap: { ...DEFAULT_MAPS.nintendo_standard },
+  rightMap: { ...DEFAULT_MAPS.nintendo_standard },
+  selectedLeftPadIndex: 'auto',
+  selectedRightPadIndex: 'auto',
+  leftAxisIdx: { x: 0, y: 1 },
+  rightAxisIdx: { x: 2, y: 3 },
+  learningTarget: null, // { side: 'L' | 'R', slotId: string }
+  carbonStats: {
+    L: { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 },
+    R: { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 }
+  },
   devices: {
     pc: { connected: false, data: null },
     android: { connected: false, serial: null, data: null },
@@ -180,9 +192,9 @@ function openScreenTestOverlay() {
   window.addEventListener('keydown', escHandler);
 }
 
-function buildCleanJoyconSvg() {
+function buildIndependentJoyconSvg() {
   return `
-    <svg id="joyconBigSvg" width="100%" height="430" viewBox="0 0 920 430" style="max-width:960px;">
+    <svg id="joyconBigSvg" width="100%" height="440" viewBox="0 0 920 440" style="max-width:960px;">
       <defs>
         <linearGradient id="jcBlueBody" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#00c3e3" stop-opacity="0.45"/>
@@ -194,58 +206,59 @@ function buildCleanJoyconSvg() {
         </linearGradient>
       </defs>
 
-      <!-- JOY-CON IZQUIERDO (Grande, limpio, sin texto encima) -->
+      <!-- JOY-CON IZQUIERDO (AZUL - INDEPENDIENTE) -->
       <path id="btn-zl" d="M 95 34 Q 165 8 245 22 L 245 40 L 95 40 Z" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
       <text x="170" y="29" text-anchor="middle" fill="#e0f2fe" font-size="13" font-weight="bold">ZL</text>
 
       <rect id="btn-l" x="95" y="42" width="150" height="16" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
       <text x="170" y="54" text-anchor="middle" fill="#e0f2fe" font-size="12" font-weight="bold">L</text>
 
-      <path d="M 165 62 L 258 62 L 258 398 L 165 398 Q 82 398 82 315 L 82 145 Q 82 62 165 62 Z" fill="url(#jcBlueBody)" stroke="#38bdf8" stroke-width="4"/>
+      <path d="M 165 62 L 258 62 L 258 404 L 165 404 Q 82 404 82 320 L 82 146 Q 82 62 165 62 Z" fill="url(#jcBlueBody)" stroke="#38bdf8" stroke-width="4"/>
 
-      <!-- Riel Lateral Izquierdo (SL / SR) -->
-      <rect x="258" y="76" width="12" height="308" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+      <!-- Riel Izquierdo SL / SR -->
+      <rect x="258" y="76" width="12" height="314" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
       <rect id="btn-sl-l" x="259" y="120" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
-      <rect id="btn-sr-l" x="259" y="296" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
+      <rect id="btn-sr-l" x="259" y="300" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
 
       <!-- Botón Menos (-) -->
       <rect id="btn-minus" x="214" y="88" width="26" height="9" rx="3" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/>
 
-      <!-- Stick Izquierdo -->
-      <circle cx="168" cy="146" r="44" fill="#090d16" stroke="#475569" stroke-width="3"/>
-      <circle cx="168" cy="146" r="32" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <circle id="stick-left" cx="168" cy="146" r="22" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
+      <!-- Stick Izquierdo (L3 click + movimiento X/Y) -->
+      <circle cx="168" cy="148" r="46" fill="#090d16" stroke="#475569" stroke-width="3"/>
+      <circle cx="168" cy="148" r="34" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <circle id="stick-left" cx="168" cy="148" r="22" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
+      <circle id="btn-l3" cx="168" cy="148" r="7" fill="none" stroke="#bae6fd" stroke-width="1.5"/>
 
-      <!-- Cruceta Izquierda (Arriba, Abajo, Izquierda, Derecha) -->
-      <circle id="btn-up" cx="168" cy="224" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="168" y="229" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▲</text>
+      <!-- Cruceta Izquierda -->
+      <circle id="btn-up" cx="168" cy="226" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="168" y="231" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▲</text>
 
-      <circle id="btn-down" cx="168" cy="284" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="168" y="289" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▼</text>
+      <circle id="btn-down" cx="168" cy="286" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="168" y="291" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▼</text>
 
-      <circle id="btn-left" cx="138" cy="254" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="138" y="259" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">◀</text>
+      <circle id="btn-left" cx="138" cy="256" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="138" y="261" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">◀</text>
 
-      <circle id="btn-right" cx="198" cy="254" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="198" y="259" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▶</text>
+      <circle id="btn-right" cx="198" cy="256" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="198" y="261" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▶</text>
 
       <!-- Botón Captura -->
-      <rect id="btn-cap" x="198" y="324" width="26" height="26" rx="5" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <circle cx="211" cy="337" r="6" fill="none" stroke="#cbd5e1" stroke-width="1.8"/>
+      <rect id="btn-cap" x="198" y="328" width="26" height="26" rx="5" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <circle cx="211" cy="341" r="6" fill="none" stroke="#cbd5e1" stroke-width="1.8"/>
 
-      <!-- JOY-CON DERECHO (Grande, limpio, sin texto encima) -->
+      <!-- JOY-CON DERECHO (ROJO - INDEPENDIENTE) -->
       <path id="btn-zr" d="M 675 22 Q 755 8 825 34 L 825 40 L 675 40 Z" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
       <text x="750" y="29" text-anchor="middle" fill="#fee2e2" font-size="13" font-weight="bold">ZR</text>
 
       <rect id="btn-r" x="675" y="42" width="150" height="16" rx="6" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
       <text x="750" y="54" text-anchor="middle" fill="#fee2e2" font-size="12" font-weight="bold">R</text>
 
-      <path d="M 662 62 L 755 62 Q 838 62 838 145 L 838 315 Q 838 398 755 398 L 662 398 Z" fill="url(#jcRedBody)" stroke="#f87171" stroke-width="4"/>
+      <path d="M 662 62 L 755 62 Q 838 62 838 146 L 838 320 Q 838 404 755 404 L 662 404 Z" fill="url(#jcRedBody)" stroke="#f87171" stroke-width="4"/>
 
-      <!-- Riel Lateral Derecho (SL / SR) -->
-      <rect x="650" y="76" width="12" height="308" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+      <!-- Riel Derecho SL / SR -->
+      <rect x="650" y="76" width="12" height="314" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
       <rect id="btn-sl-r" x="651" y="120" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
-      <rect id="btn-sr-r" x="651" y="296" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
+      <rect id="btn-sr-r" x="651" y="300" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
 
       <!-- Botón Más (+) -->
       <path id="btn-plus" d="M 689 82 H 698 V 91 H 707 V 100 H 698 V 109 H 689 V 100 H 680 V 91 H 689 Z" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/>
@@ -264,15 +277,87 @@ function buildCleanJoyconSvg() {
       <text x="782" y="157" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">A</text>
 
       <!-- Stick Derecho -->
-      <circle cx="752" cy="256" r="44" fill="#090d16" stroke="#475569" stroke-width="3"/>
-      <circle cx="752" cy="256" r="32" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <circle id="stick-right" cx="752" cy="256" r="22" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
+      <circle cx="752" cy="258" r="46" fill="#090d16" stroke="#475569" stroke-width="3"/>
+      <circle cx="752" cy="258" r="34" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <circle id="stick-right" cx="752" cy="258" r="22" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
+      <circle id="btn-r3" cx="752" cy="258" r="7" fill="none" stroke="#fecaca" stroke-width="1.5"/>
 
       <!-- Botón Casita (HOME) -->
-      <circle id="btn-home" cx="704" cy="337" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <path d="M 697 339 L 704 331 L 711 339 V 345 H 706 V 340 H 702 V 345 H 697 Z" fill="#fff"/>
+      <circle id="btn-home" cx="704" cy="341" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <path d="M 697 343 L 704 335 L 711 343 V 349 H 706 V 344 H 702 V 349 H 697 Z" fill="#fff"/>
     </svg>
   `;
+}
+
+function resolvePadsForSides(pads) {
+  const active = pads.filter(Boolean);
+  let leftPad = null;
+  let rightPad = null;
+
+  if (state.selectedLeftPadIndex !== 'auto') {
+    leftPad = pads[Number(state.selectedLeftPadIndex)] || null;
+  } else {
+    leftPad =
+      active.find((p) => /\(l\)|left/i.test(p.id)) ||
+      active[0] ||
+      null;
+  }
+
+  if (state.selectedRightPadIndex !== 'auto') {
+    rightPad = pads[Number(state.selectedRightPadIndex)] || null;
+  } else {
+    rightPad =
+      active.find((p) => /\(r\)|right/i.test(p.id) && p.index !== leftPad?.index) ||
+      active.find((p) => p.index !== leftPad?.index) ||
+      (active.length === 1 && leftPad && !/\(l\)|left/i.test(leftPad.id) ? leftPad : null);
+  }
+
+  return { leftPad, rightPad, active };
+}
+
+function readAxisPair(gp, pair, fallbackX, fallbackY) {
+  if (!gp || !Array.isArray(gp.axes)) return { x: 0, y: 0, rawAxes: [] };
+  const rawAxes = gp.axes.map((v, i) => `${i}:${Number(v || 0).toFixed(2)}`);
+  const x = typeof gp.axes[pair.x] === 'number' ? gp.axes[pair.x] : (gp.axes[fallbackX] || 0);
+  const y = typeof gp.axes[pair.y] === 'number' ? gp.axes[pair.y] : (gp.axes[fallbackY] || 0);
+  return { x, y, rawAxes };
+}
+
+function updateCarbonWear(side, x, y) {
+  const st = state.carbonStats[side];
+  const radius = Math.min(1, Math.hypot(x, y));
+  if (radius > st.maxRadius) st.maxRadius = radius;
+
+  if (radius < 0.14) {
+    st.restDrift = radius;
+  }
+
+  const delta = Math.hypot(x - st.prevX, y - st.prevY);
+  if (delta > 0.06 && delta < 0.45) {
+    st.jitterCount += 1;
+  }
+  st.prevX = x;
+  st.prevY = y;
+
+  let verdict = 'Sin desgaste apreciable aún (gira el stick al tope y suéltalo para medir)';
+  if (st.maxRadius > 0.4) {
+    if (st.restDrift > 0.14) {
+      verdict = `Posible desgaste de carbones / drift en reposo (${st.restDrift.toFixed(2)})`;
+    } else if (st.maxRadius < 0.78) {
+      verdict = `Alcance incompleto (${(st.maxRadius * 100).toFixed(0)}%) — posible carbón gastado o suciedad`;
+    } else if (st.jitterCount > 80) {
+      verdict = `Micro-saltos detectados (${st.jitterCount}) — revisar pista de carbón`;
+    } else {
+      verdict = `Respuesta limpia — excursión ${(st.maxRadius * 100).toFixed(0)}% y centro estable`;
+    }
+  }
+
+  return {
+    maxRadius: st.maxRadius,
+    restDrift: st.restDrift,
+    jitterCount: st.jitterCount,
+    verdict
+  };
 }
 
 function openControllerSimulatorModal() {
@@ -282,47 +367,65 @@ function openControllerSimulatorModal() {
     modal.id = 'controllerSimModal';
     modal.className = 'modal-backdrop';
     modal.innerHTML = `
-      <div class="modal-card" style="max-width:1020px;width:96%;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
-          <h3>Joy-Con Simulador y Mapeo en Tiempo Real</h3>
+      <div class="modal-card" style="max-width:1060px;width:96%;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+          <h3>Joy-Con Independientes (L / R) y Diagnóstico de Carbones</h3>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="leftPadSelect" class="input" style="width:auto;padding:6px 10px;"></select>
+            <select id="rightPadSelect" class="input" style="width:auto;padding:6px 10px;"></select>
             <select id="mapProfileSelect" class="input" style="width:auto;padding:6px 10px;">
               <option value="nintendo_standard">Mapeo: Nintendo Estándar</option>
               <option value="linux_bt_alt">Mapeo: Linux Bluetooth Alterno</option>
             </select>
-            <button class="btn btn-accent btn-sm" id="autoMapBtn">Auto-corregir Mapeo</button>
+            <button class="btn btn-ghost btn-sm" id="resetCarbonBtn">Reiniciar Carbones</button>
             <button class="btn btn-ghost btn-sm" id="closeCtrlSimBtn">Cerrar</button>
           </div>
         </div>
 
-        <p class="subtitle" id="ctrlSimStatus" style="margin-bottom:10px;">
-          Mueve un stick o presiona cualquier botón en el control para activar la lectura.
-        </p>
+        <p class="subtitle" id="ctrlSimStatus" style="margin-bottom:8px;"></p>
+        <p class="subtitle" id="rawAxesBar" style="margin-bottom:10px;color:#93c5fd;"></p>
 
         <div style="display:flex;justify-content:center;background:#050811;border:1px solid #1e293b;border-radius:16px;padding:10px;">
-          ${buildCleanJoyconSvg()}
+          ${buildIndependentJoyconSvg()}
         </div>
 
         <div class="grid-3" style="margin-top:12px;">
           <div class="card" style="padding:12px;">
-            <div class="card-title">Stick Izquierdo (X / Y)</div>
-            <div class="stat-big" id="liveStickL" style="font-size:18px;">0.00 , 0.00</div>
+            <div class="card-title">Joy-Con Izquierdo (Azul) — Carbones</div>
+            <div class="stat-big" id="liveStickL" style="font-size:16px;">X: 0.00 | Y: 0.00</div>
+            <p class="subtitle" id="carbonDiagL" style="margin-top:6px;">Esperando movimiento...</p>
           </div>
           <div class="card" style="padding:12px;">
-            <div class="card-title">Stick Derecho (X / Y)</div>
-            <div class="stat-big" id="liveStickR" style="font-size:18px;">0.00 , 0.00</div>
+            <div class="card-title">Joy-Con Derecho (Rojo) — Carbones</div>
+            <div class="stat-big" id="liveStickR" style="font-size:16px;">X: 0.00 | Y: 0.00</div>
+            <p class="subtitle" id="carbonDiagR" style="margin-top:6px;">Esperando movimiento...</p>
           </div>
           <div class="card" style="padding:12px;">
-            <div class="card-title">Drift y Botones Activos</div>
-            <div class="stat-big" id="liveDriftBtns" style="font-size:15px;">Drift: 0.000 | Ninguno</div>
+            <div class="card-title">Botones Activos por Lado</div>
+            <div class="stat-big" id="liveBtnsBoth" style="font-size:14px;">L: Ninguno | R: Ninguno</div>
           </div>
         </div>
 
         <div class="card" style="margin-top:12px;padding:12px;">
-          <div class="card-title">Asignación Rápida de Botones (si algún botón sigue cruzado)</div>
-          <p class="subtitle" style="margin-bottom:8px;">
-            Haz clic en la etiqueta del botón que quieras calibrar y luego presiona ese botón físico en tu Joy-Con:
-          </p>
+          <div class="card-title">Reasignar Botón o Eje Y del Stick Azul si Quedó Cambiado</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+            <label class="subtitle">Eje Y Azul:</label>
+            <select id="leftAxisYSelect" class="input" style="width:auto;padding:4px 8px;">
+              <option value="1">axes[1]</option>
+              <option value="0">axes[0]</option>
+              <option value="2">axes[2]</option>
+              <option value="3">axes[3]</option>
+              <option value="4">axes[4]</option>
+              <option value="5">axes[5]</option>
+            </select>
+            <label class="subtitle">Eje X Azul:</label>
+            <select id="leftAxisXSelect" class="input" style="width:auto;padding:4px 8px;">
+              <option value="0">axes[0]</option>
+              <option value="1">axes[1]</option>
+              <option value="2">axes[2]</option>
+              <option value="3">axes[3]</option>
+            </select>
+          </div>
           <div id="learnChipsRow" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
           <p class="subtitle" id="learnFeedback" style="margin-top:8px;color:#86efac;"></p>
         </div>
@@ -333,137 +436,202 @@ function openControllerSimulatorModal() {
 
   modal.classList.remove('hidden');
 
-  const profileSelect = document.getElementById('mapProfileSelect');
-  profileSelect.value = state.mappingProfile;
-  profileSelect.onchange = () => {
-    state.mappingProfile = profileSelect.value;
-    state.customIndexMap = { ...DEFAULT_PROFILES[state.mappingProfile] };
-    state.learningSlotId = null;
-    document.getElementById('learnFeedback').textContent = `Perfil aplicado: ${profileSelect.options[profileSelect.selectedIndex].text}`;
+  const leftPadSel = document.getElementById('leftPadSelect');
+  const rightPadSel = document.getElementById('rightPadSelect');
+  const profileSel = document.getElementById('mapProfileSelect');
+  const leftAxisXSel = document.getElementById('leftAxisXSelect');
+  const leftAxisYSel = document.getElementById('leftAxisYSelect');
+
+  const refreshPadDropdowns = () => {
+    const pads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
+    const options = [`<option value="auto">Lado L: Auto</option>`];
+    const rOptions = [`<option value="auto">Lado R: Auto</option>`];
+    pads.forEach((p, idx) => {
+      if (!p) return;
+      const shortName = `${idx}: ${p.id.slice(0, 22)}`;
+      options.push(`<option value="${idx}">L -> ${shortName}</option>`);
+      rOptions.push(`<option value="${idx}">R -> ${shortName}</option>`);
+    });
+    leftPadSel.innerHTML = options.join('');
+    rightPadSel.innerHTML = rOptions.join('');
+    leftPadSel.value = state.selectedLeftPadIndex;
+    rightPadSel.value = state.selectedRightPadIndex;
   };
 
-  document.getElementById('autoMapBtn').onclick = () => {
-    const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-    const gp = Array.from(pads).find(Boolean);
-    if (!gp) return;
-    // En la mayoría de mandos Linux BT, los gatillos analógicos/digitales quedan en índices 6/7 o 12/13
-    const nextMap = { ...DEFAULT_PROFILES.nintendo_standard };
-    if (gp.buttons.length >= 14 && gp.buttons[12] && gp.buttons[13]) {
-      state.mappingProfile = 'linux_bt_alt';
-      profileSelect.value = 'linux_bt_alt';
-      state.customIndexMap = { ...DEFAULT_PROFILES.linux_bt_alt };
-      document.getElementById('learnFeedback').textContent = 'Se aplicó el perfil Linux Bluetooth Alterno automáticamente.';
-    } else {
-      state.customIndexMap = nextMap;
-      document.getElementById('learnFeedback').textContent = 'Se aplicó el perfil Nintendo Estándar.';
-    }
+  refreshPadDropdowns();
+  leftPadSel.onchange = () => {
+    state.selectedLeftPadIndex = leftPadSel.value;
+  };
+  rightPadSel.onchange = () => {
+    state.selectedRightPadIndex = rightPadSel.value;
   };
 
-  const labelsForLearn = [
-    ['btn-a', 'A'],
-    ['btn-b', 'B'],
-    ['btn-x', 'X'],
-    ['btn-y', 'Y'],
-    ['btn-l', 'L'],
-    ['btn-r', 'R'],
-    ['btn-zl', 'ZL'],
-    ['btn-zr', 'ZR'],
-    ['btn-minus', '-'],
-    ['btn-plus', '+'],
-    ['btn-home', 'Casita'],
-    ['btn-cap', 'Captura'],
-    ['btn-up', 'Arriba ▲'],
-    ['btn-down', 'Abajo ▼'],
-    ['btn-left', 'Izq ◀'],
-    ['btn-right', 'Der ▶']
+  profileSel.value = state.mappingProfile;
+  profileSel.onchange = () => {
+    state.mappingProfile = profileSel.value;
+    state.leftMap = { ...DEFAULT_MAPS[state.mappingProfile] };
+    state.rightMap = { ...DEFAULT_MAPS[state.mappingProfile] };
+  };
+
+  leftAxisXSel.value = String(state.leftAxisIdx.x);
+  leftAxisYSel.value = String(state.leftAxisIdx.y);
+  leftAxisXSel.onchange = () => {
+    state.leftAxisIdx.x = Number(leftAxisXSel.value);
+  };
+  leftAxisYSel.onchange = () => {
+    state.leftAxisIdx.y = Number(leftAxisYSel.value);
+  };
+
+  document.getElementById('resetCarbonBtn').onclick = () => {
+    state.carbonStats.L = { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 };
+    state.carbonStats.R = { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 };
+    document.getElementById('learnFeedback').textContent = 'Lectura de carbones reiniciada.';
+  };
+
+  const learnButtons = [
+    ['L', 'btn-l', 'L'],
+    ['L', 'btn-zl', 'ZL'],
+    ['L', 'btn-minus', '-'],
+    ['L', 'btn-cap', 'Captura'],
+    ['L', 'btn-up', '▲'],
+    ['L', 'btn-down', '▼'],
+    ['L', 'btn-left', '◀'],
+    ['L', 'btn-right', '▶'],
+    ['R', 'btn-a', 'A'],
+    ['R', 'btn-b', 'B'],
+    ['R', 'btn-x', 'X'],
+    ['R', 'btn-y', 'Y'],
+    ['R', 'btn-r', 'R'],
+    ['R', 'btn-zr', 'ZR'],
+    ['R', 'btn-plus', '+'],
+    ['R', 'btn-home', 'Casita']
   ];
 
-  const chipsContainer = document.getElementById('learnChipsRow');
-  chipsContainer.innerHTML = labelsForLearn
-    .map(([slotId, text]) => `<button class="btn btn-ghost btn-sm learn-slot-btn" data-slot="${slotId}">${text}</button>`)
+  const chipsRow = document.getElementById('learnChipsRow');
+  chipsRow.innerHTML = learnButtons
+    .map(
+      ([side, slotId, txt]) =>
+        `<button class="btn btn-ghost btn-sm learn-btn" data-side="${side}" data-slot="${slotId}">[${side}] ${txt}</button>`
+    )
     .join('');
 
-  chipsContainer.querySelectorAll('.learn-slot-btn').forEach((btn) => {
-    btn.onclick = () => {
-      state.learningSlotId = btn.dataset.slot;
-      document.getElementById('learnFeedback').textContent = `Esperando que presiones el botón físico para: ${btn.textContent}...`;
+  chipsRow.querySelectorAll('.learn-btn').forEach((b) => {
+    b.onclick = () => {
+      state.learningTarget = { side: b.dataset.side, slotId: b.dataset.slot };
+      document.getElementById('learnFeedback').textContent =
+        `Presiona el botón físico en el Joy-Con ${b.dataset.side} para asignarlo a ${b.textContent}...`;
     };
   });
 
   document.getElementById('closeCtrlSimBtn').onclick = () => {
     modal.classList.add('hidden');
-    state.learningSlotId = null;
+    state.learningTarget = null;
     if (state.gamepadAnimId) {
       cancelAnimationFrame(state.gamepadAnimId);
       state.gamepadAnimId = null;
     }
   };
 
-  const setSlotActive = (slotId, isActive) => {
+  const setSlotGlow = (slotId, pressed) => {
     const el = document.getElementById(slotId);
     if (!el) return;
-    el.setAttribute('fill', isActive ? '#22c55e' : '#1e293b');
+    el.setAttribute('fill', pressed ? '#22c55e' : '#1e293b');
   };
 
+  let lastPadCount = -1;
+
   const loop = () => {
-    const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-    const gp = Array.from(pads).find(Boolean) || null;
+    const pads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
+    const { leftPad, rightPad, active } = resolvePadsForSides(pads);
+
+    if (active.length !== lastPadCount) {
+      lastPadCount = active.length;
+      refreshPadDropdowns();
+    }
+
+    for (const sid of ALL_SLOTS) setSlotGlow(sid, false);
+
     const statusEl = document.getElementById('ctrlSimStatus');
+    const rawAxesEl = document.getElementById('rawAxesBar');
 
-    for (const sid of JOYCON_SLOT_IDS) setSlotActive(sid, false);
+    if (active.length > 0) {
+      const lDesc = leftPad ? `L=[#${leftPad.index} ${leftPad.id.slice(0, 24)}]` : 'L=[No asignado]';
+      const rDesc = rightPad ? `R=[#${rightPad.index} ${rightPad.id.slice(0, 24)}]` : 'R=[No asignado]';
+      statusEl.textContent = `Mandos activos (${active.length}): ${lDesc} | ${rDesc}`;
 
-    if (gp) {
-      statusEl.textContent = `Control conectado: ${gp.id} (${gp.buttons.length} botones, ${gp.axes.length} ejes)`;
-
-      const lx = gp.axes[0] || 0;
-      const ly = gp.axes[1] || 0;
-      const rx = gp.axes[2] || 0;
-      const ry = gp.axes[3] || 0;
+      const lAxis = readAxisPair(leftPad, state.leftAxisIdx, 0, 1);
+      const rAxis = readAxisPair(rightPad, state.rightAxisIdx, 2, 3);
+      rawAxesEl.textContent =
+        `Ejes crudos L: ${lAxis.rawAxes.join(', ') || 'N/D'} | Ejes crudos R: ${rAxis.rawAxes.join(', ') || 'N/D'}`;
 
       const leftCircle = document.getElementById('stick-left');
-      const rightCircle = document.getElementById('stick-right');
       if (leftCircle) {
-        leftCircle.setAttribute('cx', String(168 + lx * 22));
-        leftCircle.setAttribute('cy', String(146 + ly * 22));
+        leftCircle.setAttribute('cx', String(168 + lAxis.x * 24));
+        leftCircle.setAttribute('cy', String(148 + lAxis.y * 24));
       }
+
+      const rightCircle = document.getElementById('stick-right');
       if (rightCircle) {
-        rightCircle.setAttribute('cx', String(752 + rx * 22));
-        rightCircle.setAttribute('cy', String(256 + ry * 22));
+        rightCircle.setAttribute('cx', String(752 + rAxis.x * 24));
+        rightCircle.setAttribute('cy', String(258 + rAxis.y * 24));
       }
 
-      const activeLabels = [];
-      (gp.buttons || []).forEach((btn, idx) => {
-        const pressed = Boolean(btn?.pressed);
-        if (pressed) {
-          if (state.learningSlotId) {
-            // Quitar asignación previa de este índice y asignar al slot elegido
-            for (const k of Object.keys(state.customIndexMap)) {
-              if (state.customIndexMap[k] === state.learningSlotId) {
-                delete state.customIndexMap[k];
-              }
-            }
-            state.customIndexMap[idx] = state.learningSlotId;
-            document.getElementById('learnFeedback').textContent = `Listo: índice de botón [${idx}] asignado a ${state.learningSlotId.replace('btn-', '').toUpperCase()}.`;
-            state.learningSlotId = null;
-          }
-          const mappedSlot = state.customIndexMap[idx];
-          if (mappedSlot) {
-            setSlotActive(mappedSlot, true);
-            activeLabels.push(`${mappedSlot.replace('btn-', '').toUpperCase()} (#${idx})`);
-          } else {
-            activeLabels.push(`Botón #${idx}`);
-          }
-        }
-      });
+      const lActiveBtns = [];
+      const rActiveBtns = [];
 
-      const maxDrift = Math.max(Math.abs(lx), Math.abs(ly), Math.abs(rx), Math.abs(ry));
-      document.getElementById('liveStickL').textContent = `${lx.toFixed(2)} , ${ly.toFixed(2)}`;
-      document.getElementById('liveStickR').textContent = `${rx.toFixed(2)} , ${ry.toFixed(2)}`;
-      document.getElementById('liveDriftBtns').textContent =
-        `Drift: ${maxDrift.toFixed(3)} | ${activeLabels.length ? activeLabels.join(', ') : 'Ninguno'}`;
+      if (leftPad) {
+        (leftPad.buttons || []).forEach((btn, idx) => {
+          if (!btn?.pressed) return;
+          if (state.learningTarget && state.learningTarget.side === 'L') {
+            for (const k of Object.keys(state.leftMap)) {
+              if (state.leftMap[k] === state.learningTarget.slotId) delete state.leftMap[k];
+            }
+            state.leftMap[idx] = state.learningTarget.slotId;
+            document.getElementById('learnFeedback').textContent =
+              `Joy-Con L: índice [${idx}] asignado a ${state.learningTarget.slotId}.`;
+            state.learningTarget = null;
+          }
+          const slotId = state.leftMap[idx];
+          if (slotId && LEFT_SLOTS.includes(slotId)) {
+            setSlotGlow(slotId, true);
+            lActiveBtns.push(slotId.replace('btn-', '').toUpperCase());
+          }
+        });
+      }
+
+      if (rightPad) {
+        (rightPad.buttons || []).forEach((btn, idx) => {
+          if (!btn?.pressed) return;
+          if (state.learningTarget && state.learningTarget.side === 'R') {
+            for (const k of Object.keys(state.rightMap)) {
+              if (state.rightMap[k] === state.learningTarget.slotId) delete state.rightMap[k];
+            }
+            state.rightMap[idx] = state.learningTarget.slotId;
+            document.getElementById('learnFeedback').textContent =
+              `Joy-Con R: índice [${idx}] asignado a ${state.learningTarget.slotId}.`;
+            state.learningTarget = null;
+          }
+          const slotId = state.rightMap[idx];
+          if (slotId && RIGHT_SLOTS.includes(slotId)) {
+            setSlotGlow(slotId, true);
+            rActiveBtns.push(slotId.replace('btn-', '').toUpperCase());
+          }
+        });
+      }
+
+      const cL = updateCarbonWear('L', lAxis.x, lAxis.y);
+      const cR = updateCarbonWear('R', rAxis.x, rAxis.y);
+
+      document.getElementById('liveStickL').textContent = `X: ${lAxis.x.toFixed(2)} | Y: ${lAxis.y.toFixed(2)}`;
+      document.getElementById('liveStickR').textContent = `X: ${rAxis.x.toFixed(2)} | Y: ${rAxis.y.toFixed(2)}`;
+      document.getElementById('carbonDiagL').textContent = cL.verdict;
+      document.getElementById('carbonDiagR').textContent = cR.verdict;
+      document.getElementById('liveBtnsBoth').textContent =
+        `L: ${lActiveBtns.length ? lActiveBtns.join(', ') : 'Ninguno'} | R: ${rActiveBtns.length ? rActiveBtns.join(', ') : 'Ninguno'}`;
     } else {
       statusEl.textContent =
-        'No se lee ningún control en el navegador todavía. Presiona cualquier botón o mueve un stick en tu control para activar la señal.';
+        'No hay mandos activos todavía. Mueve un stick o presiona un botón en tu Joy-Con L o R.';
+      rawAxesEl.textContent = '';
     }
 
     state.gamepadAnimId = requestAnimationFrame(loop);
@@ -794,7 +962,7 @@ function renderHero() {
   const meta = {
     pc: ['Esta Computadora', 'Hardware, kernel, auditoría interna, audio/pantalla y prueba de estrés CPU'],
     android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de vibración vía ADB'],
-    switch: ['Nintendo Switch, Controles y Bluetooth', 'Estado USB Switch, simulador de Joy-Con y Bluetooth'],
+    switch: ['Nintendo Switch, Controles y Bluetooth', 'Estado USB Switch, simulador independiente L/R y Bluetooth'],
     tv: ['Smart TV / Fire TV (ADB IP)', 'Escaneo de red local (ARP/DNS/puertos) y conexión ADB por IP:5555'],
     ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
   };
@@ -1028,7 +1196,7 @@ function renderSwitchAndControllersTab() {
           ...ctrlRows
         ])}
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con</button>
+          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con (L/R)</button>
         </div>
       </div>
       <div class="card" style="margin-top:12px;">
@@ -1068,12 +1236,12 @@ function renderSwitchAndControllersTab() {
   if (state.tab === 'diagnostics') {
     return `
       <div class="card">
-        <div class="card-title">Simulador de Joy-Con y Mapeo de Botones</div>
+        <div class="card-title">Simulador Independiente L/R y Diagnóstico de Carbones</div>
         <p class="subtitle" style="margin-bottom:10px;">
-          Abre el simulador grande para ver brillar cada botón al presionarlo, mover los sticks y ajustar el mapeo si algún botón quedó cruzado:
+          Prueba Joy-Con L y R por separado sin que se crucen y mide excursión/drift de carbones:
         </p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con</button>
+          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con (L/R)</button>
         </div>
       </div>
     `;
@@ -1089,7 +1257,7 @@ function renderSwitchAndControllersTab() {
         ...ctrlRows
       ])}
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con</button>
+        <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con (L/R)</button>
       </div>
     </div>
     <div class="card" style="margin-top:12px;">
@@ -1312,7 +1480,7 @@ function renderTab() {
             <button class="btn btn-accent btn-sm" id="testAudioLeftBtn">Altavoz PC Izquierdo (L)</button>
             <button class="btn btn-accent btn-sm" id="testAudioRightBtn">Altavoz PC Derecho (R)</button>
             <button class="btn btn-ghost btn-sm" id="openScreenTestBtn">Pantalla PC (RGB)</button>
-            <button class="btn btn-ghost btn-sm" id="openCtrlSimBtn">Simulador Joy-Con</button>
+            <button class="btn btn-ghost btn-sm" id="openCtrlSimBtn">Simulador Joy-Con (L/R)</button>
           </div>
           ${stressHtml}
         </div>
