@@ -1,5 +1,75 @@
 const AGENT_URL = 'http://127.0.0.1:3000';
 
+const JOYCON_SLOT_IDS = [
+  'btn-b',
+  'btn-a',
+  'btn-y',
+  'btn-x',
+  'btn-l',
+  'btn-r',
+  'btn-zl',
+  'btn-zr',
+  'btn-minus',
+  'btn-plus',
+  'btn-l3',
+  'btn-r3',
+  'btn-up',
+  'btn-down',
+  'btn-left',
+  'btn-right',
+  'btn-home',
+  'btn-cap',
+  'btn-sl-l',
+  'btn-sr-l',
+  'btn-sl-r',
+  'btn-sr-r'
+];
+
+const DEFAULT_PROFILES = {
+  // Mapeo estándar w3c/hid-nintendo para Joy-Con / mandos Nintendo
+  nintendo_standard: {
+    0: 'btn-b',
+    1: 'btn-a',
+    2: 'btn-y',
+    3: 'btn-x',
+    4: 'btn-l',
+    5: 'btn-r',
+    6: 'btn-zl',
+    7: 'btn-zr',
+    8: 'btn-minus',
+    9: 'btn-plus',
+    10: 'btn-l3',
+    11: 'btn-r3',
+    12: 'btn-up',
+    13: 'btn-down',
+    14: 'btn-left',
+    15: 'btn-right',
+    16: 'btn-home',
+    17: 'btn-cap'
+  },
+  // Mapeo alternativo cuando BlueZ / evdev en Linux desordena gatillos y frontales
+  linux_bt_alt: {
+    0: 'btn-a',
+    1: 'btn-b',
+    2: 'btn-x',
+    3: 'btn-y',
+    4: 'btn-l',
+    5: 'btn-r',
+    6: 'btn-minus',
+    7: 'btn-plus',
+    8: 'btn-cap',
+    9: 'btn-home',
+    10: 'btn-l3',
+    11: 'btn-r3',
+    12: 'btn-zl',
+    13: 'btn-zr',
+    14: 'btn-up',
+    15: 'btn-down',
+    16: 'btn-left',
+    17: 'btn-right'
+  }
+};
+
 const state = {
   agentOnline: false,
   agentInfo: null,
@@ -16,7 +86,9 @@ const state = {
   networkScan: null,
   switchCheckNote: null,
   gamepadAnimId: null,
-  lastPadType: null,
+  mappingProfile: 'nintendo_standard',
+  customIndexMap: { ...DEFAULT_PROFILES.nintendo_standard },
+  learningSlotId: null,
   devices: {
     pc: { connected: false, data: null },
     android: { connected: false, serial: null, data: null },
@@ -77,30 +149,27 @@ function openScreenTestOverlay() {
     document.body.appendChild(overlay);
   }
   const colors = [
-    { bg: '#ef4444', fg: '#fff', name: 'ROJO PURO (busca píxeles muertos)' },
+    { bg: '#ef4444', fg: '#fff', name: 'ROJO PURO' },
     { bg: '#22c55e', fg: '#000', name: 'VERDE PURO' },
     { bg: '#3b82f6', fg: '#fff', name: 'AZUL PURO' },
-    { bg: '#ffffff', fg: '#000', name: 'BLANCO PURO (busca manchas/amarilleo)' },
-    { bg: '#000000', fg: '#fff', name: 'NEGRO PURO (busca fugas de luz)' }
+    { bg: '#ffffff', fg: '#000', name: 'BLANCO PURO' },
+    { bg: '#000000', fg: '#fff', name: 'NEGRO PURO' }
   ];
   let idx = 0;
   const paint = () => {
     const c = colors[idx];
     overlay.style.background = c.bg;
     overlay.style.color = c.fg;
-    overlay.innerHTML = `<div style="padding:12px 20px;border-radius:10px;background:rgba(0,0,0,0.45);color:#fff;text-align:center;">
-      <strong>${c.name}</strong><br/><small>Haz clic para cambiar de color (${idx + 1}/${colors.length}) o presiona ESC para salir</small>
+    overlay.innerHTML = `<div style="padding:12px 20px;border-radius:10px;background:rgba(0,0,0,0.5);color:#fff;text-align:center;">
+      <strong>${c.name}</strong><br/><small>Clic para cambiar (${idx + 1}/${colors.length}) • ESC para salir</small>
     </div>`;
   };
   paint();
   overlay.style.display = 'flex';
   overlay.onclick = () => {
     idx++;
-    if (idx >= colors.length) {
-      overlay.style.display = 'none';
-    } else {
-      paint();
-    }
+    if (idx >= colors.length) overlay.style.display = 'none';
+    else paint();
   };
   const escHandler = (e) => {
     if (e.key === 'Escape') {
@@ -111,244 +180,241 @@ function openScreenTestOverlay() {
   window.addEventListener('keydown', escHandler);
 }
 
-function detectGamepadVisualType(gp) {
-  const idStr = String(gp?.id || '').toLowerCase();
-  if (/joy-con|joycon|057e.*2006|057e.*2007/i.test(idStr)) return 'joycon';
-  if (/pro controller|057e.*2009|xbox|045e|playstation|dualshock|dualsense|054c|8bitdo|hori|gamepad/i.test(idStr)) {
-    return 'external_pad';
-  }
-  const hint = state.controllers[0]?.kind;
-  return hint === 'joycon' ? 'joycon' : 'external_pad';
-}
-
-function buildJoyconSvgMarkup() {
+function buildCleanJoyconSvg() {
   return `
-    <svg id="joyconSvg" width="680" height="310" viewBox="0 0 680 310">
+    <svg id="joyconBigSvg" width="100%" height="430" viewBox="0 0 920 430" style="max-width:960px;">
       <defs>
-        <linearGradient id="jcLeftGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#00c3e3" stop-opacity="0.35"/>
-          <stop offset="100%" stop-color="#0284c7" stop-opacity="0.18"/>
+        <linearGradient id="jcBlueBody" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#00c3e3" stop-opacity="0.45"/>
+          <stop offset="100%" stop-color="#0284c7" stop-opacity="0.22"/>
         </linearGradient>
-        <linearGradient id="jcRightGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#ff4554" stop-opacity="0.35"/>
-          <stop offset="100%" stop-color="#dc2626" stop-opacity="0.18"/>
+        <linearGradient id="jcRedBody" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ff4554" stop-opacity="0.45"/>
+          <stop offset="100%" stop-color="#dc2626" stop-opacity="0.22"/>
         </linearGradient>
       </defs>
 
-      <!-- Gatillos Superiores L / ZL y R / ZR -->
-      <path id="btn-zl" d="M 55 24 Q 95 6 145 16 L 145 28 L 55 28 Z" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-      <text x="100" y="21" text-anchor="middle" fill="#bae6fd" font-size="10" font-weight="bold">ZL</text>
-      <rect id="btn-l" x="55" y="30" width="90" height="12" rx="4" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-      <text x="100" y="39" text-anchor="middle" fill="#bae6fd" font-size="9" font-weight="bold">L / R1-L</text>
+      <!-- JOY-CON IZQUIERDO (Grande, limpio, sin texto encima) -->
+      <path id="btn-zl" d="M 95 34 Q 165 8 245 22 L 245 40 L 95 40 Z" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
+      <text x="170" y="29" text-anchor="middle" fill="#e0f2fe" font-size="13" font-weight="bold">ZL</text>
 
-      <!-- Cuerpo Joy-Con Izquierdo (Proporción 102mm x 35.9mm) -->
-      <path d="M 105 44 L 155 44 L 155 286 L 105 286 Q 48 286 48 228 L 48 102 Q 48 44 105 44 Z" fill="url(#jcLeftGrad)" stroke="#38bdf8" stroke-width="3"/>
-      <!-- Riel metálico izquierdo -->
-      <rect x="155" y="54" width="7" height="222" rx="2" fill="#334155" stroke="#64748b" stroke-width="1"/>
-      <rect id="btn-sl-l" x="156" y="88" width="5" height="28" rx="2" fill="#1e293b"/>
-      <rect id="btn-sr-l" x="156" y="198" width="5" height="28" rx="2" fill="#1e293b"/>
+      <rect id="btn-l" x="95" y="42" width="150" height="16" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
+      <text x="170" y="54" text-anchor="middle" fill="#e0f2fe" font-size="12" font-weight="bold">L</text>
+
+      <path d="M 165 62 L 258 62 L 258 398 L 165 398 Q 82 398 82 315 L 82 145 Q 82 62 165 62 Z" fill="url(#jcBlueBody)" stroke="#38bdf8" stroke-width="4"/>
+
+      <!-- Riel Lateral Izquierdo (SL / SR) -->
+      <rect x="258" y="76" width="12" height="308" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+      <rect id="btn-sl-l" x="259" y="120" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
+      <rect id="btn-sr-l" x="259" y="296" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
 
       <!-- Botón Menos (-) -->
-      <rect id="btn-minus" x="126" y="64" width="18" height="6" rx="2" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.5"/>
-
-      <!-- Stick Izquierdo con anillo -->
-      <circle cx="102" cy="112" r="30" fill="#090d16" stroke="#475569" stroke-width="2.5"/>
-      <circle cx="102" cy="112" r="22" fill="none" stroke="#334155" stroke-width="1" stroke-dasharray="3 2"/>
-      <circle id="stick-left" cx="102" cy="112" r="15" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5"/>
-
-      <!-- Cruceta de 4 botones separados Nintendo -->
-      <circle id="btn-up" cx="102" cy="168" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/>
-      <text x="102" y="172" text-anchor="middle" fill="#e2e8f0" font-size="10">▲</text>
-      <circle id="btn-down" cx="102" cy="212" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/>
-      <text x="102" y="216" text-anchor="middle" fill="#e2e8f0" font-size="10">▼</text>
-      <circle id="btn-left" cx="80" cy="190" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/>
-      <text x="80" y="194" text-anchor="middle" fill="#e2e8f0" font-size="10">◀</text>
-      <circle id="btn-right" cx="124" cy="190" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/>
-      <text x="124" y="194" text-anchor="middle" fill="#e2e8f0" font-size="10">▶</text>
-
-      <!-- Botón Captura Cuadrado -->
-      <rect id="btn-cap" x="118" y="238" width="18" height="18" rx="3" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/>
-      <circle cx="127" cy="247" r="4" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
-
-      <!-- Pantalla Central Telemetría -->
-      <rect x="182" y="44" width="316" height="242" rx="14" fill="#090d16" stroke="#334155" stroke-width="2"/>
-      <text x="340" y="72" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="bold">JOY-CON TELEMETRÍA EN VIVO</text>
-      <text x="340" y="90" text-anchor="middle" fill="#64748b" font-size="10">Proporción Joy-Con (L/R) • Ejes X/Y • Botones • Drift</text>
-      <text id="svgLeftAxisTxt" x="340" y="122" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="bold">Stick L: X 0.00 | Y 0.00</text>
-      <text id="svgRightAxisTxt" x="340" y="148" text-anchor="middle" fill="#f87171" font-size="12" font-weight="bold">Stick R: X 0.00 | Y 0.00</text>
-      <text id="svgDriftTxt" x="340" y="180" text-anchor="middle" fill="#86efac" font-size="12">Desviación reposo: 0.000</text>
-      <text id="svgBtnsTxt" x="340" y="212" text-anchor="middle" fill="#e2e8f0" font-size="11">Botones activos: Ninguno</text>
-      <text x="340" y="256" text-anchor="middle" fill="#94a3b8" font-size="10">Si tienes 2 Joy-Con sueltos, únelos en Linux con joycond o Steam Input</text>
-
-      <!-- Gatillos Superiores R / ZR -->
-      <path id="btn-zr" d="M 535 16 Q 585 6 625 24 L 625 28 L 535 28 Z" fill="#1e293b" stroke="#f87171" stroke-width="2"/>
-      <text x="580" y="21" text-anchor="middle" fill="#fecaca" font-size="10" font-weight="bold">ZR</text>
-      <rect id="btn-r" x="535" y="30" width="90" height="12" rx="4" fill="#1e293b" stroke="#f87171" stroke-width="2"/>
-      <text x="580" y="39" text-anchor="middle" fill="#fecaca" font-size="9" font-weight="bold">R / R1-R</text>
-
-      <!-- Cuerpo Joy-Con Derecho -->
-      <path d="M 525 44 L 575 44 Q 632 44 632 102 L 632 228 Q 632 286 575 286 L 525 286 Z" fill="url(#jcRightGrad)" stroke="#f87171" stroke-width="3"/>
-      <!-- Riel metálico derecho -->
-      <rect x="518" y="54" width="7" height="222" rx="2" fill="#334155" stroke="#64748b" stroke-width="1"/>
-      <rect id="btn-sl-r" x="519" y="88" width="5" height="28" rx="2" fill="#1e293b"/>
-      <rect id="btn-sr-r" x="519" y="198" width="5" height="28" rx="2" fill="#1e293b"/>
-
-      <!-- Botón Más (+) -->
-      <path id="btn-plus" d="M 541 59 H 547 V 65 H 553 V 71 H 547 V 77 H 541 V 71 H 535 V 65 H 541 Z" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.4"/>
-
-      <!-- Botones ABXY -->
-      <circle id="btn-x" cx="578" cy="92" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="578" y="96" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">X</text>
-      <circle id="btn-b" cx="578" cy="136" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="578" y="140" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">B</text>
-      <circle id="btn-y" cx="556" cy="114" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="556" y="118" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">Y</text>
-      <circle id="btn-a" cx="600" cy="114" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="600" y="118" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">A</text>
-
-      <!-- Stick Derecho -->
-      <circle cx="578" cy="192" r="30" fill="#090d16" stroke="#475569" stroke-width="2.5"/>
-      <circle cx="578" cy="192" r="22" fill="none" stroke="#334155" stroke-width="1" stroke-dasharray="3 2"/>
-      <circle id="stick-right" cx="578" cy="192" r="15" fill="#1e293b" stroke="#f87171" stroke-width="2.5"/>
-
-      <!-- Botón Casita (HOME) con icono de casa -->
-      <circle id="btn-home" cx="546" cy="246" r="11" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/>
-      <path d="M 541 247 L 546 242 L 551 247 V 251 H 548 V 248 H 544 V 251 H 541 Z" fill="#e2e8f0"/>
-    </svg>
-  `;
-}
-
-function buildExternalGamepadSvgMarkup() {
-  return `
-    <svg id="extPadSvg" width="680" height="310" viewBox="0 0 680 310">
-      <!-- Gatillos L2 / R2 y L1 / R1 -->
-      <rect id="btn-zl" x="145" y="18" width="76" height="14" rx="5" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-      <text x="183" y="28" text-anchor="middle" fill="#bae6fd" font-size="10" font-weight="bold">L2 / ZL</text>
-      <rect id="btn-l" x="145" y="36" width="76" height="14" rx="5" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-      <text x="183" y="46" text-anchor="middle" fill="#bae6fd" font-size="10" font-weight="bold">L1 / L</text>
-
-      <rect id="btn-zr" x="459" y="18" width="76" height="14" rx="5" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
-      <text x="497" y="28" text-anchor="middle" fill="#bbf7d0" font-size="10" font-weight="bold">R2 / ZR</text>
-      <rect id="btn-r" x="459" y="36" width="76" height="14" rx="5" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
-      <text x="497" y="46" text-anchor="middle" fill="#bbf7d0" font-size="10" font-weight="bold">R1 / R</text>
-
-      <!-- Silueta de Control Externo (Pro Controller / Xbox / DualSense) -->
-      <path d="M 155 54 H 525 Q 585 54 605 140 L 622 235 Q 628 278 582 284 Q 545 288 518 232 L 492 195 H 188 L 162 232 Q 135 288 98 284 Q 52 278 58 235 L 75 140 Q 95 54 155 54 Z" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+      <rect id="btn-minus" x="214" y="88" width="26" height="9" rx="3" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/>
 
       <!-- Stick Izquierdo -->
-      <circle cx="195" cy="116" r="30" fill="#090d16" stroke="#475569" stroke-width="2.5"/>
-      <circle id="stick-left" cx="195" cy="116" r="15" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5"/>
+      <circle cx="168" cy="146" r="44" fill="#090d16" stroke="#475569" stroke-width="3"/>
+      <circle cx="168" cy="146" r="32" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <circle id="stick-left" cx="168" cy="146" r="22" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
 
-      <!-- Cruceta D-Pad -->
-      <rect id="btn-up" x="234" y="148" width="20" height="22" rx="3" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.6"/>
-      <rect id="btn-down" x="234" y="190" width="20" height="22" rx="3" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.6"/>
-      <rect id="btn-left" x="212" y="170" width="22" height="20" rx="3" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.6"/>
-      <rect id="btn-right" x="254" y="170" width="22" height="20" rx="3" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.6"/>
+      <!-- Cruceta Izquierda (Arriba, Abajo, Izquierda, Derecha) -->
+      <circle id="btn-up" cx="168" cy="224" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="168" y="229" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▲</text>
 
-      <!-- Botones Centrales Select / Home / Start -->
-      <rect id="btn-minus" x="292" y="95" width="22" height="10" rx="4" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
-      <circle id="btn-home" cx="340" cy="100" r="13" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-      <path d="M 335 101 L 340 96 L 345 101 V 105 H 342 V 102 H 338 V 105 H 335 Z" fill="#e2e8f0"/>
-      <rect id="btn-plus" x="366" y="95" width="22" height="10" rx="4" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
+      <circle id="btn-down" cx="168" cy="284" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="168" y="289" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▼</text>
 
-      <!-- Telemetría Central -->
-      <text id="svgLeftAxisTxt" x="340" y="138" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="bold">Stick L: 0.00, 0.00</text>
-      <text id="svgRightAxisTxt" x="340" y="156" text-anchor="middle" fill="#22c55e" font-size="11" font-weight="bold">Stick R: 0.00, 0.00</text>
-      <text id="svgDriftTxt" x="340" y="174" text-anchor="middle" fill="#86efac" font-size="11">Drift: 0.000</text>
-      <text id="svgBtnsTxt" x="340" y="232" text-anchor="middle" fill="#cbd5e1" font-size="11">Botones: Ninguno</text>
+      <circle id="btn-left" cx="138" cy="254" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="138" y="259" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">◀</text>
 
-      <!-- Botones Frontales (Y/X/B/A) -->
-      <circle id="btn-x" cx="485" cy="90" r="12" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="485" y="94" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">X/△</text>
-      <circle id="btn-b" cx="485" cy="138" r="12" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="485" y="142" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">B/✕</text>
-      <circle id="btn-y" cx="461" cy="114" r="12" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="461" y="118" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">Y/□</text>
-      <circle id="btn-a" cx="509" cy="114" r="12" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.8"/><text x="509" y="118" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">A/○</text>
+      <circle id="btn-right" cx="198" cy="254" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="198" y="259" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▶</text>
+
+      <!-- Botón Captura -->
+      <rect id="btn-cap" x="198" y="324" width="26" height="26" rx="5" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <circle cx="211" cy="337" r="6" fill="none" stroke="#cbd5e1" stroke-width="1.8"/>
+
+      <!-- JOY-CON DERECHO (Grande, limpio, sin texto encima) -->
+      <path id="btn-zr" d="M 675 22 Q 755 8 825 34 L 825 40 L 675 40 Z" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
+      <text x="750" y="29" text-anchor="middle" fill="#fee2e2" font-size="13" font-weight="bold">ZR</text>
+
+      <rect id="btn-r" x="675" y="42" width="150" height="16" rx="6" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
+      <text x="750" y="54" text-anchor="middle" fill="#fee2e2" font-size="12" font-weight="bold">R</text>
+
+      <path d="M 662 62 L 755 62 Q 838 62 838 145 L 838 315 Q 838 398 755 398 L 662 398 Z" fill="url(#jcRedBody)" stroke="#f87171" stroke-width="4"/>
+
+      <!-- Riel Lateral Derecho (SL / SR) -->
+      <rect x="650" y="76" width="12" height="308" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+      <rect id="btn-sl-r" x="651" y="120" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
+      <rect id="btn-sr-r" x="651" y="296" width="10" height="44" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
+
+      <!-- Botón Más (+) -->
+      <path id="btn-plus" d="M 689 82 H 698 V 91 H 707 V 100 H 698 V 109 H 689 V 100 H 680 V 91 H 689 Z" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/>
+
+      <!-- Botones X / Y / A / B -->
+      <circle id="btn-x" cx="752" cy="122" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="752" y="127" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">X</text>
+
+      <circle id="btn-b" cx="752" cy="182" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="752" y="187" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">B</text>
+
+      <circle id="btn-y" cx="722" cy="152" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="722" y="157" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">Y</text>
+
+      <circle id="btn-a" cx="782" cy="152" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <text x="782" y="157" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">A</text>
 
       <!-- Stick Derecho -->
-      <circle cx="436" cy="176" r="30" fill="#090d16" stroke="#475569" stroke-width="2.5"/>
-      <circle id="stick-right" cx="436" cy="176" r="15" fill="#1e293b" stroke="#22c55e" stroke-width="2.5"/>
+      <circle cx="752" cy="256" r="44" fill="#090d16" stroke="#475569" stroke-width="3"/>
+      <circle cx="752" cy="256" r="32" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <circle id="stick-right" cx="752" cy="256" r="22" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
+
+      <!-- Botón Casita (HOME) -->
+      <circle id="btn-home" cx="704" cy="337" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
+      <path d="M 697 339 L 704 331 L 711 339 V 345 H 706 V 340 H 702 V 345 H 697 Z" fill="#fff"/>
     </svg>
   `;
 }
 
-function openControllerSimulatorModal(forcedLayout = null) {
+function openControllerSimulatorModal() {
   let modal = document.getElementById('controllerSimModal');
   if (!modal) {
     modal = document.createElement('div');
     modal.id = 'controllerSimModal';
     modal.className = 'modal-backdrop';
     modal.innerHTML = `
-      <div class="modal-card" style="max-width:780px;width:96%;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
-          <h3 id="ctrlSimTitle">Simulador Interactivo de Control / Joy-Con</h3>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-accent btn-sm" id="switchLayoutJoyconBtn">Vista Joy-Con</button>
-            <button class="btn btn-accent btn-sm" id="switchLayoutPadBtn">Vista Control Pro / Externo</button>
+      <div class="modal-card" style="max-width:1020px;width:96%;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+          <h3>Joy-Con Simulador y Mapeo en Tiempo Real</h3>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="mapProfileSelect" class="input" style="width:auto;padding:6px 10px;">
+              <option value="nintendo_standard">Mapeo: Nintendo Estándar</option>
+              <option value="linux_bt_alt">Mapeo: Linux Bluetooth Alterno</option>
+            </select>
+            <button class="btn btn-accent btn-sm" id="autoMapBtn">Auto-corregir Mapeo</button>
             <button class="btn btn-ghost btn-sm" id="closeCtrlSimBtn">Cerrar</button>
           </div>
         </div>
+
         <p class="subtitle" id="ctrlSimStatus" style="margin-bottom:10px;">
-          Conecta un control a la PC (Bluetooth o USB) y presiona cualquier botón o mueve un stick.
+          Mueve un stick o presiona cualquier botón en el control para activar la lectura.
         </p>
-        <div id="ctrlSvgStage" style="display:flex;justify-content:center;background:#060911;border:1px solid #1e293b;border-radius:14px;padding:12px;overflow-x:auto;"></div>
-        <div id="ctrlWearDiagnosis" class="diag-item" style="margin-top:10px;">
-          <h4>Diagnóstico de Ejes y Drift</h4>
-          <p class="subtitle">Esperando señal de entrada del control...</p>
+
+        <div style="display:flex;justify-content:center;background:#050811;border:1px solid #1e293b;border-radius:16px;padding:10px;">
+          ${buildCleanJoyconSvg()}
+        </div>
+
+        <div class="grid-3" style="margin-top:12px;">
+          <div class="card" style="padding:12px;">
+            <div class="card-title">Stick Izquierdo (X / Y)</div>
+            <div class="stat-big" id="liveStickL" style="font-size:18px;">0.00 , 0.00</div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <div class="card-title">Stick Derecho (X / Y)</div>
+            <div class="stat-big" id="liveStickR" style="font-size:18px;">0.00 , 0.00</div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <div class="card-title">Drift y Botones Activos</div>
+            <div class="stat-big" id="liveDriftBtns" style="font-size:15px;">Drift: 0.000 | Ninguno</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px;padding:12px;">
+          <div class="card-title">Asignación Rápida de Botones (si algún botón sigue cruzado)</div>
+          <p class="subtitle" style="margin-bottom:8px;">
+            Haz clic en la etiqueta del botón que quieras calibrar y luego presiona ese botón físico en tu Joy-Con:
+          </p>
+          <div id="learnChipsRow" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+          <p class="subtitle" id="learnFeedback" style="margin-top:8px;color:#86efac;"></p>
         </div>
       </div>
     `;
     document.body.appendChild(modal);
   }
 
-  const stage = document.getElementById('ctrlSvgStage');
-  let activeLayout = forcedLayout || (state.controllers[0]?.kind === 'joycon' ? 'joycon' : 'joycon');
-  let stickCenter = { lx: 102, ly: 112, rx: 578, ry: 192 };
+  modal.classList.remove('hidden');
 
-  const applyLayout = (layout) => {
-    activeLayout = layout;
-    state.lastPadType = layout;
-    if (layout === 'joycon') {
-      stage.innerHTML = buildJoyconSvgMarkup();
-      stickCenter = { lx: 102, ly: 112, rx: 578, ry: 192 };
+  const profileSelect = document.getElementById('mapProfileSelect');
+  profileSelect.value = state.mappingProfile;
+  profileSelect.onchange = () => {
+    state.mappingProfile = profileSelect.value;
+    state.customIndexMap = { ...DEFAULT_PROFILES[state.mappingProfile] };
+    state.learningSlotId = null;
+    document.getElementById('learnFeedback').textContent = `Perfil aplicado: ${profileSelect.options[profileSelect.selectedIndex].text}`;
+  };
+
+  document.getElementById('autoMapBtn').onclick = () => {
+    const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
+    const gp = Array.from(pads).find(Boolean);
+    if (!gp) return;
+    // En la mayoría de mandos Linux BT, los gatillos analógicos/digitales quedan en índices 6/7 o 12/13
+    const nextMap = { ...DEFAULT_PROFILES.nintendo_standard };
+    if (gp.buttons.length >= 14 && gp.buttons[12] && gp.buttons[13]) {
+      state.mappingProfile = 'linux_bt_alt';
+      profileSelect.value = 'linux_bt_alt';
+      state.customIndexMap = { ...DEFAULT_PROFILES.linux_bt_alt };
+      document.getElementById('learnFeedback').textContent = 'Se aplicó el perfil Linux Bluetooth Alterno automáticamente.';
     } else {
-      stage.innerHTML = buildExternalGamepadSvgMarkup();
-      stickCenter = { lx: 195, ly: 116, rx: 436, ry: 176 };
+      state.customIndexMap = nextMap;
+      document.getElementById('learnFeedback').textContent = 'Se aplicó el perfil Nintendo Estándar.';
     }
   };
 
-  applyLayout(activeLayout);
-  modal.classList.remove('hidden');
+  const labelsForLearn = [
+    ['btn-a', 'A'],
+    ['btn-b', 'B'],
+    ['btn-x', 'X'],
+    ['btn-y', 'Y'],
+    ['btn-l', 'L'],
+    ['btn-r', 'R'],
+    ['btn-zl', 'ZL'],
+    ['btn-zr', 'ZR'],
+    ['btn-minus', '-'],
+    ['btn-plus', '+'],
+    ['btn-home', 'Casita'],
+    ['btn-cap', 'Captura'],
+    ['btn-up', 'Arriba ▲'],
+    ['btn-down', 'Abajo ▼'],
+    ['btn-left', 'Izq ◀'],
+    ['btn-right', 'Der ▶']
+  ];
 
-  document.getElementById('switchLayoutJoyconBtn').onclick = () => applyLayout('joycon');
-  document.getElementById('switchLayoutPadBtn').onclick = () => applyLayout('external_pad');
+  const chipsContainer = document.getElementById('learnChipsRow');
+  chipsContainer.innerHTML = labelsForLearn
+    .map(([slotId, text]) => `<button class="btn btn-ghost btn-sm learn-slot-btn" data-slot="${slotId}">${text}</button>`)
+    .join('');
 
-  const closeSim = () => {
+  chipsContainer.querySelectorAll('.learn-slot-btn').forEach((btn) => {
+    btn.onclick = () => {
+      state.learningSlotId = btn.dataset.slot;
+      document.getElementById('learnFeedback').textContent = `Esperando que presiones el botón físico para: ${btn.textContent}...`;
+    };
+  });
+
+  document.getElementById('closeCtrlSimBtn').onclick = () => {
     modal.classList.add('hidden');
+    state.learningSlotId = null;
     if (state.gamepadAnimId) {
       cancelAnimationFrame(state.gamepadAnimId);
       state.gamepadAnimId = null;
     }
   };
-  document.getElementById('closeCtrlSimBtn').onclick = closeSim;
 
-  const setBtnGlow = (id, pressed) => {
-    const el = document.getElementById(id);
+  const setSlotActive = (slotId, isActive) => {
+    const el = document.getElementById(slotId);
     if (!el) return;
-    el.setAttribute('fill', pressed ? '#22c55e' : '#1e293b');
+    el.setAttribute('fill', isActive ? '#22c55e' : '#1e293b');
   };
 
   const loop = () => {
     const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-    let gp = null;
-    for (let i = 0; i < pads.length; i++) {
-      if (pads[i]) {
-        gp = pads[i];
-        break;
-      }
-    }
-
+    const gp = Array.from(pads).find(Boolean) || null;
     const statusEl = document.getElementById('ctrlSimStatus');
+
+    for (const sid of JOYCON_SLOT_IDS) setSlotActive(sid, false);
+
     if (gp) {
-      const detectedKind = detectGamepadVisualType(gp);
-      if (!forcedLayout && state.lastPadType !== detectedKind) {
-        applyLayout(detectedKind);
-      }
-      statusEl.textContent = `Control detectado: ${gp.id} (${gp.buttons.length} botones, ${gp.axes.length} ejes)`;
+      statusEl.textContent = `Control conectado: ${gp.id} (${gp.buttons.length} botones, ${gp.axes.length} ejes)`;
+
       const lx = gp.axes[0] || 0;
       const ly = gp.axes[1] || 0;
       const rx = gp.axes[2] || 0;
@@ -357,55 +423,47 @@ function openControllerSimulatorModal(forcedLayout = null) {
       const leftCircle = document.getElementById('stick-left');
       const rightCircle = document.getElementById('stick-right');
       if (leftCircle) {
-        leftCircle.setAttribute('cx', String(stickCenter.lx + lx * 16));
-        leftCircle.setAttribute('cy', String(stickCenter.ly + ly * 16));
+        leftCircle.setAttribute('cx', String(168 + lx * 22));
+        leftCircle.setAttribute('cy', String(146 + ly * 22));
       }
       if (rightCircle) {
-        rightCircle.setAttribute('cx', String(stickCenter.rx + rx * 16));
-        rightCircle.setAttribute('cy', String(stickCenter.ry + ry * 16));
+        rightCircle.setAttribute('cx', String(752 + rx * 22));
+        rightCircle.setAttribute('cy', String(256 + ry * 22));
       }
 
-      const b = gp.buttons || [];
-      setBtnGlow('btn-b', b[0]?.pressed);
-      setBtnGlow('btn-a', b[1]?.pressed);
-      setBtnGlow('btn-y', b[2]?.pressed);
-      setBtnGlow('btn-x', b[3]?.pressed);
-      setBtnGlow('btn-l', b[4]?.pressed);
-      setBtnGlow('btn-r', b[5]?.pressed);
-      setBtnGlow('btn-zl', b[6]?.pressed);
-      setBtnGlow('btn-zr', b[7]?.pressed);
-      setBtnGlow('btn-minus', b[8]?.pressed);
-      setBtnGlow('btn-plus', b[9]?.pressed);
-      setBtnGlow('btn-up', b[12]?.pressed);
-      setBtnGlow('btn-down', b[13]?.pressed);
-      setBtnGlow('btn-left', b[14]?.pressed);
-      setBtnGlow('btn-right', b[15]?.pressed);
-      setBtnGlow('btn-home', b[16]?.pressed);
-      setBtnGlow('btn-cap', b[17]?.pressed);
+      const activeLabels = [];
+      (gp.buttons || []).forEach((btn, idx) => {
+        const pressed = Boolean(btn?.pressed);
+        if (pressed) {
+          if (state.learningSlotId) {
+            // Quitar asignación previa de este índice y asignar al slot elegido
+            for (const k of Object.keys(state.customIndexMap)) {
+              if (state.customIndexMap[k] === state.learningSlotId) {
+                delete state.customIndexMap[k];
+              }
+            }
+            state.customIndexMap[idx] = state.learningSlotId;
+            document.getElementById('learnFeedback').textContent = `Listo: índice de botón [${idx}] asignado a ${state.learningSlotId.replace('btn-', '').toUpperCase()}.`;
+            state.learningSlotId = null;
+          }
+          const mappedSlot = state.customIndexMap[idx];
+          if (mappedSlot) {
+            setSlotActive(mappedSlot, true);
+            activeLabels.push(`${mappedSlot.replace('btn-', '').toUpperCase()} (#${idx})`);
+          } else {
+            activeLabels.push(`Botón #${idx}`);
+          }
+        }
+      });
 
-      const pressedNames = b.map((btn, idx) => (btn.pressed ? `B${idx}` : null)).filter(Boolean);
       const maxDrift = Math.max(Math.abs(lx), Math.abs(ly), Math.abs(rx), Math.abs(ry));
-
-      const lTxt = document.getElementById('svgLeftAxisTxt');
-      const rTxt = document.getElementById('svgRightAxisTxt');
-      const dTxt = document.getElementById('svgDriftTxt');
-      const bTxt = document.getElementById('svgBtnsTxt');
-      if (lTxt) lTxt.textContent = `Stick L: ${lx.toFixed(2)}, ${ly.toFixed(2)}`;
-      if (rTxt) rTxt.textContent = `Stick R: ${rx.toFixed(2)}, ${ry.toFixed(2)}`;
-      if (dTxt) dTxt.textContent = `Desviación actual: ${maxDrift.toFixed(3)}`;
-      if (bTxt) bTxt.textContent = `Botones: ${pressedNames.length ? pressedNames.join(', ') : 'Ninguno'}`;
-
-      const wearBox = document.getElementById('ctrlWearDiagnosis');
-      const healthMsg =
-        maxDrift > 0.2
-          ? 'Desviación fuerte (>0.20): si el stick está suelto, indica desgaste en pistas de carbono / drift.'
-          : maxDrift > 0.07
-            ? 'Desviación leve (0.07 - 0.20): conviene recalibrar zona muerta.'
-            : 'Zona central limpia (<0.07 en reposo).';
-      wearBox.innerHTML = `<h4>Diagnóstico en Vivo</h4><p>${healthMsg}</p>`;
+      document.getElementById('liveStickL').textContent = `${lx.toFixed(2)} , ${ly.toFixed(2)}`;
+      document.getElementById('liveStickR').textContent = `${rx.toFixed(2)} , ${ry.toFixed(2)}`;
+      document.getElementById('liveDriftBtns').textContent =
+        `Drift: ${maxDrift.toFixed(3)} | ${activeLabels.length ? activeLabels.join(', ') : 'Ninguno'}`;
     } else {
       statusEl.textContent =
-        'Nota: los Joy-Con acoplados a la Switch NO se envían por USB a la laptop. Para probar un control aquí, vincúlalo directamente a la laptop por Bluetooth o USB y pulsa un botón.';
+        'No se lee ningún control en el navegador todavía. Presiona cualquier botón o mueve un stick en tu control para activar la señal.';
     }
 
     state.gamepadAnimId = requestAnimationFrame(loop);
@@ -736,7 +794,7 @@ function renderHero() {
   const meta = {
     pc: ['Esta Computadora', 'Hardware, kernel, auditoría interna, audio/pantalla y prueba de estrés CPU'],
     android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de vibración vía ADB'],
-    switch: ['Nintendo Switch, Controles y Bluetooth', 'Estado USB Switch, simulador auto-detectable de controles y Bluetooth'],
+    switch: ['Nintendo Switch, Controles y Bluetooth', 'Estado USB Switch, simulador de Joy-Con y Bluetooth'],
     tv: ['Smart TV / Fire TV (ADB IP)', 'Escaneo de red local (ARP/DNS/puertos) y conexión ADB por IP:5555'],
     ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
   };
@@ -778,7 +836,7 @@ function renderHero() {
       inspectAdbDevice(cur.serial, state.device);
     } else if (state.device === 'switch') {
       state.switchCheckNote =
-        'Nota técnica: Horizon OS (incluso en Atmosphere) mantiene el descriptor USB 057e:2000 y no envía pantalla, audio ni Joy-Con acoplados hacia la laptop.';
+        'Nota técnica: Horizon OS (incluso en Atmosphere) mantiene el descriptor USB 057e:2000 y no reenvía los Joy-Con acoplados por cable USB hacia la PC.';
       pollAgentAndDevices();
     } else {
       scanNetworkHosts();
@@ -926,9 +984,9 @@ function renderSwitchAndControllersTab() {
   const ctrlRows = ctrlList.length
     ? ctrlList.map((c, idx) => [
         `Control #${idx + 1} (${c.transport})`,
-        `${c.name} [Tipo: ${c.kind}] ${c.id ? `[${c.id}]` : ''} ${c.batteryPercent != null ? `| Bat: ${c.batteryPercent}%` : ''}`
+        `${c.name} ${c.id ? `[${c.id}]` : ''} ${c.batteryPercent != null ? `| Bat: ${c.batteryPercent}%` : ''}`
       ])
-    : [['Controles externos en PC (USB/BT)', 'Ningún control externo vinculado a la PC en este momento']];
+    : [['Controles vinculados a la PC', 'Ningún control detectado en este momento']];
 
   const btRowsHtml = btList.length
     ? btList
@@ -964,14 +1022,13 @@ function renderSwitchAndControllersTab() {
   if (state.tab === 'hardware') {
     return `
       <div class="card">
-        <div class="card-title">Hardware Switch, Controles Externos y Bluetooth</div>
+        <div class="card-title">Hardware Switch, Controles y Bluetooth</div>
         ${kvRows([
           ['ID USB Switch', sw.connected ? `${sw.vid}:${sw.pid}` : 'No conectada'],
-          ['Joy-Con acoplados a rieles', sw.connected ? 'No visibles por USB hacia la PC (Horizon OS no los reenvía por cable)' : 'No aplica'],
           ...ctrlRows
         ])}
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Simulador Joy-Con / Control (Auto-detect)</button>
+          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con</button>
         </div>
       </div>
       <div class="card" style="margin-top:12px;">
@@ -988,7 +1045,7 @@ function renderSwitchAndControllersTab() {
       <div class="card">
         <div class="card-title">Batería de Switch y Controles</div>
         ${kvRows([
-          ['Batería interna consola Switch', sw.connected ? 'No expuesta por USB estándar (requiere cliente homebrew activo)' : 'Consola no conectada'],
+          ['Batería interna consola Switch', sw.connected ? 'No expuesta por USB estándar' : 'Consola no conectada'],
           ...(btBat.length ? btBat : [['Batería controles Bluetooth', 'Ningún control Bluetooth reportó porcentaje']])
         ])}
       </div>
@@ -998,10 +1055,10 @@ function renderSwitchAndControllersTab() {
   if (state.tab === 'network') {
     return `
       <div class="card">
-        <div class="card-title">Red Wi-Fi de Switch y Escaneo Local (FTP :5000 / nxlink :28280)</div>
+        <div class="card-title">Red Wi-Fi de Switch y Escaneo Local</div>
         ${kvRows([
-          ['Wi-Fi interna de la Switch', sw.connected ? 'No accesible por cable USB (Horizon OS no comparte el SSID al host USB)' : 'Consola no conectada'],
-          ['Detección en red local', 'Si en Atmosphere activas sys-ftpd (puerto 5000) o hbmenu nxlink (puerto 28280), el escáner de abajo la detectará por IP.']
+          ['Wi-Fi interna de la Switch', sw.connected ? 'No accesible por cable USB' : 'Consola no conectada'],
+          ['Detección en red local', 'Si activas sys-ftpd (5000) o nxlink (28280) en Atmosphere, el escáner de abajo lo detectará.']
         ])}
       </div>
       ${renderNetworkScanCard()}
@@ -1011,14 +1068,12 @@ function renderSwitchAndControllersTab() {
   if (state.tab === 'diagnostics') {
     return `
       <div class="card">
-        <div class="card-title">Pruebas Directas en la Consola Switch vs. Controles en PC</div>
-        ${kvRows([
-          ['¿Por qué antes sonaba o pintaba en la laptop?', 'Porque un cable USB desde la PC no puede enviar video ni audio hacia una Switch en Horizon OS.'],
-          ['Cómo ejecutar Pantalla, Sonido y Joy-Con acoplados EN LA CONSOLA', 'Abre esta misma dirección web directamente en el navegador de tu Nintendo Switch (o ejecuta el homebrew tester en la consola) para que la pantalla de la Switch cambie de color, suenen sus propios altavoces y lea sus Joy-Con acoplados.'],
-          ['Prueba de controles externos en PC', 'Si vinculas un Joy-Con suelto o un control externo (Pro/Xbox/PS) por Bluetooth/USB a la laptop, ábrelo en el simulador de abajo.']
-        ])}
-        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con / Control Externo</button>
+        <div class="card-title">Simulador de Joy-Con y Mapeo de Botones</div>
+        <p class="subtitle" style="margin-bottom:10px;">
+          Abre el simulador grande para ver brillar cada botón al presionarlo, mover los sticks y ajustar el mapeo si algún botón quedó cruzado:
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con</button>
         </div>
       </div>
     `;
@@ -1034,7 +1089,7 @@ function renderSwitchAndControllersTab() {
         ...ctrlRows
       ])}
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Simulador Joy-Con / Control Externo</button>
+        <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con</button>
       </div>
     </div>
     <div class="card" style="margin-top:12px;">
@@ -1090,7 +1145,7 @@ function bindDynamicButtons() {
     vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
   }
   const simBtn = document.getElementById('openCtrlSimBtn');
-  if (simBtn) simBtn.onclick = () => openControllerSimulatorModal(null);
+  if (simBtn) simBtn.onclick = openControllerSimulatorModal;
 
   const scrBtn = document.getElementById('openScreenTestBtn');
   if (scrBtn) scrBtn.onclick = openScreenTestOverlay;
@@ -1257,7 +1312,7 @@ function renderTab() {
             <button class="btn btn-accent btn-sm" id="testAudioLeftBtn">Altavoz PC Izquierdo (L)</button>
             <button class="btn btn-accent btn-sm" id="testAudioRightBtn">Altavoz PC Derecho (R)</button>
             <button class="btn btn-ghost btn-sm" id="openScreenTestBtn">Pantalla PC (RGB)</button>
-            <button class="btn btn-ghost btn-sm" id="openCtrlSimBtn">Simulador Controles / Joy-Con</button>
+            <button class="btn btn-ghost btn-sm" id="openCtrlSimBtn">Simulador Joy-Con</button>
           </div>
           ${stressHtml}
         </div>
@@ -1327,7 +1382,7 @@ document.getElementById('analyzeBtn').addEventListener('click', async () => {
     await inspectAdbDevice(cur.serial, state.device);
   } else if (state.device === 'switch') {
     state.switchCheckNote =
-      'Nota técnica: Horizon OS (incluso en Atmosphere) mantiene el descriptor USB 057e:2000 y no envía pantalla, audio ni Joy-Con acoplados hacia la laptop.';
+      'Nota técnica: Horizon OS (incluso en Atmosphere) mantiene el descriptor USB 057e:2000 y no reenvía los Joy-Con acoplados por cable USB hacia la PC.';
     await pollAgentAndDevices();
   } else {
     await analyzePc();
