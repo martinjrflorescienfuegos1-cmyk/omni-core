@@ -147,6 +147,15 @@ async function getPcTelemetry() {
   };
 }
 
+function classifyControllerKind(nameStr) {
+  const s = String(nameStr || '').toLowerCase();
+  if (/joy-con|joycon/i.test(s)) return 'joycon';
+  if (/pro controller/i.test(s)) return 'pro_controller';
+  if (/xbox|x-box|360|one|series/i.test(s)) return 'xbox';
+  if (/dualshock|dualsense|playstation|sony|ps4|ps5/i.test(s)) return 'playstation';
+  return 'generic_gamepad';
+}
+
 function classifySwitchUsb(vid, pid, description) {
   const descLower = String(description || '').toLowerCase();
   const isRcm = vid === '0955' && pid === '7321';
@@ -155,29 +164,28 @@ function classifySwitchUsb(vid, pid, description) {
   if (isRcm) {
     return {
       detected: true,
-      mode: 'Modo Modificado / RCM (NVIDIA APX 0955:7321)',
-      confidence: 'Alta (ID USB de recuperación Tegra X1)',
-      kernelAccess: 'Consola en modo RCM antes de arrancar Horizon OS; lista para payload Hekate / Atmosphere.',
-      detail: 'Este ID USB confirma que la consola entró en modo RCM.'
+      mode: 'Modo RCM / Tegra APX (0955:7321)',
+      confidence: 'Alta (BootROM RCM activo)',
+      kernelAccess: 'Consola en modo recuperación RCM (lista para inyectar Hekate/Atmosphere).',
+      detail: 'En modo RCM la pantalla permanece apagada esperando payload.'
     };
   }
 
   if (isNintendo) {
     const isController = /pro controller|joy-con|controller/i.test(descLower);
     const isHomebrewBridge = pid === '3000' || /libnx|dbi|tinfoil|hekate|usb/i.test(descLower);
+    if (isController) return null;
+
     return {
       detected: true,
-      mode: isController
-        ? `Control / Joy-Con Nintendo (${vid}:${pid})`
-        : isHomebrewBridge
-          ? `Nintendo Switch en modo Homebrew / Bridge (${vid}:${pid})`
-          : `Nintendo Switch conectada por USB (${vid}:${pid})`,
-      confidence: isHomebrewBridge ? 'Alta (interfaz homebrew detectada)' : 'Estándar USB (057e:2000)',
-      kernelAccess: isHomebrewBridge
-        ? 'Interfaz de datos homebrew activa; requiere cliente específico (DBI/nxlink) para transferir o consultar.'
-        : 'En Horizon OS estándar (057e:2000), Nintendo bloquea la lectura directa del kernel, batería interna y Wi-Fi por USB.',
+      mode: isHomebrewBridge
+        ? `Nintendo Switch Bridge Homebrew (${vid}:${pid})`
+        : `Nintendo Switch Horizon OS (${vid}:${pid})`,
+      confidence: isHomebrewBridge ? 'Alta (interfaz homebrew USB)' : 'USB estándar de consola (057e:2000)',
+      kernelAccess:
+        'Horizon OS (incluso con Atmosphere activo) mantiene el descriptor USB 057e:2000 y NO reenvía pantalla, altavoces ni Joy-Con acoplados por USB a la PC.',
       detail:
-        'Si estás en modo con magia (Atmosphere/Hekate), abre una herramienta USB como DBI (Run MTP/USB) o conecta la consola por red/FTP/nxlink para ver cambios en el descriptor.'
+        'Para ejecutar pruebas de pantalla/sonido/Joy-Con en la consola misma, abre el modo Switch Test directamente desde el navegador de la Switch o usa un homebrew en la consola.'
     };
   }
 
@@ -199,6 +207,7 @@ async function detectBluetoothDevices() {
     const infoTxt = infoRes.stdout || '';
     const connected = /Connected:\s+yes/i.test(infoTxt);
     const paired = /Paired:\s+yes/i.test(infoTxt);
+    const trusted = /Trusted:\s+yes/i.test(infoTxt);
     const iconMatch = infoTxt.match(/Icon:\s+([^\n]+)/i);
     const batMatch = infoTxt.match(/Battery Percentage:\s+0x[0-9a-f]+\s+\((\d+)\)/i);
 
@@ -207,6 +216,7 @@ async function detectBluetoothDevices() {
       name,
       connected,
       paired,
+      trusted,
       icon: iconMatch ? iconMatch[1].trim() : 'bluetooth',
       batteryPercent: batMatch ? Number(batMatch[1]) : null
     });
@@ -222,7 +232,7 @@ async function detectUsbAndControllers() {
   if (platform === 'linux') {
     const [lsusbRes, inputRes, btDevices] = await Promise.all([
       runCmd('lsusb'),
-      runCmd('cat /proc/bus/input/devices 2>/dev/null | grep -E "^N: Name=|^H: Handlers=|^S: Sysfs=" | head -n 60'),
+      runCmd('cat /proc/bus/input/devices 2>/dev/null | grep -E "^N: Name=|^H: Handlers=|^S: Sysfs=" | head -n 65'),
       detectBluetoothDevices()
     ]);
 
@@ -234,7 +244,10 @@ async function detectUsbAndControllers() {
           const pid = match[2].toLowerCase();
           const rawDesc = match[3];
           const swInfo = classifySwitchUsb(vid, pid, rawDesc);
-          const isControllerUsb = /joy-con|pro controller|gamepad|controller|xbox|playstation|dualshock|dualsense|8bitdo|nintendo/i.test(rawDesc);
+          const isConsoleOnly = vid === '057e' && (pid === '2000' || pid === '3000');
+          const isControllerUsb =
+            !isConsoleOnly &&
+            /joy-con|pro controller|gamepad|controller|xbox|playstation|dualshock|dualsense|8bitdo|hori|logitech/i.test(rawDesc);
 
           usbDevices.push({
             vid,
@@ -249,6 +262,7 @@ async function detectUsbAndControllers() {
             controllers.push({
               transport: 'USB',
               name: rawDesc,
+              kind: classifyControllerKind(rawDesc),
               id: `${vid}:${pid}`
             });
           }
@@ -263,11 +277,12 @@ async function detectUsbAndControllers() {
         if (nameMatch) {
           const devName = nameMatch[1];
           const handlers = lines[i + 1] || '';
-          if (/joy-con|pro controller|gamepad|controller|xbox|wireless controller|nintendo/i.test(devName) || /js\d+/.test(handlers)) {
+          if (/joy-con|pro controller|gamepad|controller|xbox|wireless controller|dualshock|dualsense|8bitdo/i.test(devName) || /js\d+/.test(handlers)) {
             const isBt = /bluetooth/i.test(devName) || /bluetooth/i.test(lines[i + 2] || '');
             controllers.push({
-              transport: isBt ? 'Bluetooth / Input' : 'Input Subsystem',
+              transport: isBt ? 'Bluetooth / Input' : 'USB / Input',
               name: devName,
+              kind: classifyControllerKind(devName),
               handlers: handlers.replace(/^H: Handlers=/, '').trim()
             });
           }
@@ -276,10 +291,11 @@ async function detectUsbAndControllers() {
     }
 
     for (const bt of btDevices) {
-      if (/joy-con|pro controller|controller|gamepad|xbox|dualshock|dualsense|nintendo/i.test(bt.name)) {
+      if (/joy-con|pro controller|controller|gamepad|xbox|dualshock|dualsense|8bitdo/i.test(bt.name)) {
         controllers.push({
           transport: bt.connected ? 'Bluetooth (Conectado)' : 'Bluetooth (Vinculado)',
           name: bt.name,
+          kind: classifyControllerKind(bt.name),
           id: bt.mac,
           batteryPercent: bt.batteryPercent
         });
@@ -287,45 +303,6 @@ async function detectUsbAndControllers() {
     }
 
     return { usbDevices, controllers, bluetoothDevices: btDevices };
-  }
-
-  const res = await runCmd(
-    'powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Select-Object -First 70 Status,Class,FriendlyName,InstanceId | ConvertTo-Json"'
-  );
-  if (res.ok && res.stdout) {
-    try {
-      const parsed = JSON.parse(res.stdout);
-      const list = Array.isArray(parsed) ? parsed : [parsed];
-      for (const item of list) {
-        const idStr = String(item.InstanceId || '');
-        const friendly = String(item.FriendlyName || 'Dispositivo USB');
-        const vidMatch = idStr.match(/VID_([0-9A-Fa-f]{4})/i);
-        const pidMatch = idStr.match(/PID_([0-9A-Fa-f]{4})/i);
-        if (vidMatch) {
-          const vid = vidMatch[1].toLowerCase();
-          const pid = pidMatch ? pidMatch[1].toLowerCase() : '0000';
-          const swInfo = classifySwitchUsb(vid, pid, friendly);
-          const isCtrl = /joy-con|pro controller|gamepad|controller|xbox|wireless controller|nintendo/i.test(friendly);
-
-          usbDevices.push({
-            vid,
-            pid,
-            description: friendly,
-            category: swInfo ? 'switch' : (isCtrl ? 'controller' : 'usb'),
-            label: swInfo ? swInfo.mode : friendly,
-            switchModeInfo: swInfo
-          });
-
-          if (isCtrl) {
-            controllers.push({
-              transport: 'Windows PnP',
-              name: friendly,
-              id: `${vid}:${pid}`
-            });
-          }
-        }
-      }
-    } catch (_) {}
   }
 
   return { usbDevices, controllers, bluetoothDevices: [] };
@@ -374,7 +351,7 @@ async function scanLocalNetworkDevices() {
   }
 
   const hostList = Array.from(arpMap.entries()).slice(0, 20);
-  const portsToCheck = [22, 80, 443, 5555, 8008, 8060, 9000];
+  const portsToCheck = [22, 80, 443, 5000, 5555, 8008, 8060, 28280];
 
   const checked = await Promise.all(
     hostList.map(async ([ip, meta]) => {
@@ -390,13 +367,16 @@ async function scanLocalNetworkDevices() {
         .filter((n) => Number.isFinite(n) && n > 0);
 
       const adbOpen = openPorts.includes(5555);
-      let guessedType = 'Equipo genérico en red local';
+      const switchFtpOpen = openPorts.includes(5000);
+      const switchNxlinkOpen = openPorts.includes(28280);
+
+      let guessedType = 'Equipo en red local';
       if (ip === `${subnetPrefix}.1`) guessedType = 'Router / Puerta de enlace';
+      else if (switchFtpOpen || switchNxlinkOpen) guessedType = 'Nintendo Switch Homebrew (FTP :5000 / nxlink :28280)';
       else if (adbOpen) guessedType = 'Android TV / Fire TV Stick / Equipo ADB (:5555)';
       else if (openPorts.includes(8008)) guessedType = 'Chromecast / Google TV (:8008)';
       else if (openPorts.includes(8060)) guessedType = 'Roku TV / Stick (:8060)';
-      else if (openPorts.includes(22)) guessedType = 'Servidor / PC Linux / SSH (:22)';
-      else if (openPorts.includes(80) || openPorts.includes(443)) guessedType = 'Dispositivo con panel Web (:80/:443)';
+      else if (openPorts.includes(22)) guessedType = 'PC / Servidor Linux SSH (:22)';
 
       return {
         ip,
@@ -593,7 +573,7 @@ app.get('/api/health', async (req, res) => {
   res.json({
     online: true,
     agent: 'OMNI-CORE Local Agent',
-    version: '1.5.0',
+    version: '1.6.0',
     platform: os.platform(),
     hostname: os.hostname(),
     adbAvailable: adbCheck.ok
@@ -649,11 +629,11 @@ app.post('/api/pc/stress', async (req, res) => {
 app.post('/api/bluetooth/ping', async (req, res) => {
   const { mac } = req.body || {};
   if (!mac) return res.status(400).json({ ok: false, error: 'Falta dirección MAC Bluetooth' });
-  const pingRes = await runCmd(`l2ping -c 3 -t 2 ${mac} 2>&1 || bluetoothctl info ${mac}`, 6000);
+  const infoRes = await runCmd(`bluetoothctl info ${mac} 2>&1`, 4000);
   res.json({
-    ok: pingRes.ok,
+    ok: infoRes.ok,
     mac,
-    output: pingRes.stdout || pingRes.stderr || 'Sin respuesta del dispositivo Bluetooth'
+    output: infoRes.stdout || infoRes.stderr || 'Sin información en bluetoothctl'
   });
 });
 
