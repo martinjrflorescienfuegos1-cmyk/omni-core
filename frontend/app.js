@@ -1,5 +1,250 @@
 const AGENT_URL = 'http://127.0.0.1:3000';
 const STORAGE_KEY = 'omni_core_joycon_logic_v1';
+const AGENT_RAW_URL = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+
+const PORTABLE_AGENT_CODE = `const http = require('http');
+const os = require('os');
+const { exec } = require('child_process');
+
+const PORT = process.env.PORT || 3000;
+const HOST = '127.0.0.1';
+
+function runCmd(cmd, timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    exec(cmd, { timeout: timeoutMs }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: (stdout || '').trim(),
+        stderr: (stderr || '').trim(),
+        error: err ? err.message : null
+      });
+    });
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+  });
+  res.end(JSON.stringify(payload, null, 2));
+}
+
+async function scanLinuxInputs() {
+  if (process.platform !== 'linux') {
+    return { usb: [], adbDevices: [], bluetoothDevices: [], controllers: [] };
+  }
+
+  const [lsusbRes, adbRes, btRes, inputRes] = await Promise.all([
+    runCmd('lsusb'),
+    runCmd('adb devices'),
+    runCmd('bluetoothctl devices'),
+    runCmd('grep -E "N: Name=|H: Handlers=" /proc/bus/input/devices')
+  ]);
+
+  const usb = [];
+  if (lsusbRes.ok && lsusbRes.stdout) {
+    lsusbRes.stdout.split('\\n').forEach((line) => {
+      const match = line.match(/ID\\s+([0-9a-f]{4}):([0-9a-f]{4})\\s+(.*)$/i);
+      if (!match) return;
+      const vid = match[1].toLowerCase();
+      const pid = match[2].toLowerCase();
+      const label = match[3].trim();
+      const category = vid === '057e' ? 'switch' : 'usb';
+      usb.push({ vid, pid, label, category });
+    });
+  }
+
+  const adbDevices = [];
+  if (adbRes.ok && adbRes.stdout) {
+    adbRes.stdout.split('\\n').slice(1).forEach((line) => {
+      const parts = line.trim().split(/\\s+/);
+      if (parts.length >= 2 && parts[1] === 'device') {
+        adbDevices.push({ serial: parts[0], state: parts[1] });
+      }
+    });
+  }
+
+  const bluetoothDevices = [];
+  if (btRes.ok && btRes.stdout) {
+    btRes.stdout.split('\\n').forEach((line) => {
+      const m = line.match(/^Device\\s+([0-9A-F:]{17})\\s+(.*)$/i);
+      if (m) {
+        bluetoothDevices.push({ mac: m[1], name: m[2].trim(), connected: false });
+      }
+    });
+  }
+
+  const controllers = [];
+  if (inputRes.ok && inputRes.stdout) {
+    const blocks = inputRes.stdout.split(/\\n(?=N: Name=)/);
+    blocks.forEach((b) => {
+      const nameMatch = b.match(/N: Name="([^"]+)"/);
+      const handlerMatch = b.match(/H: Handlers=(.+)/);
+      if (nameMatch && handlerMatch && /js\\d+|event\\d+/i.test(handlerMatch[1])) {
+        controllers.push({
+          name: nameMatch[1],
+          handlers: handlerMatch[1].trim(),
+          transport: 'Linux Input'
+        });
+      }
+    });
+  }
+
+  return { usb, adbDevices, bluetoothDevices, controllers };
+}
+
+async function getPcSummary() {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = totalMem - freeMem;
+  const usedGB = Number((usedMem / 1024 ** 3).toFixed(2));
+  const totalGB = Number((totalMem / 1024 ** 3).toFixed(2));
+  const usedPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : null;
+
+  const cpus = os.cpus() || [];
+  let tempC = null;
+
+  if (process.platform === 'linux') {
+    const tRes = await runCmd('cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n 1');
+    if (tRes.ok && tRes.stdout) {
+      const raw = Number(tRes.stdout.trim());
+      if (!Number.isNaN(raw)) tempC = raw > 1000 ? Number((raw / 1000).toFixed(1)) : raw;
+    }
+  }
+
+  return {
+    name: os.hostname(),
+    platform: process.platform,
+    arch: process.arch,
+    cpu: {
+      brand: cpus[0]?.model || 'No reportado',
+      cores: cpus.length,
+      tempC
+    },
+    memory: {
+      usedGB,
+      totalGB,
+      usedPercent
+    },
+    os: {
+      distro: process.platform,
+      release: os.release(),
+      kernel: os.release()
+    }
+  };
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    return sendJson(res, 200, { ok: true });
+  }
+
+  const urlPath = (req.url || '/').split('?')[0];
+
+  if (urlPath === '/api/health') {
+    return sendJson(res, 200, {
+      online: true,
+      hostname: os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      port: PORT
+    });
+  }
+
+  if (urlPath === '/api/pc') {
+    const data = await getPcSummary();
+    return sendJson(res, 200, { ok: true, data });
+  }
+
+  if (urlPath === '/api/scan') {
+    const scanned = await scanLinuxInputs();
+    return sendJson(res, 200, { ok: true, ...scanned });
+  }
+
+  return sendJson(res, 404, { ok: false, error: 'Endpoint no encontrado en el agente' });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(\`OMNI-CORE Agente corriendo en http://\${HOST}:\${PORT}\`);
+});
+`;
+
+function downloadAgentFile() {
+  const blob = new Blob([PORTABLE_AGENT_CODE], { type: 'application/javascript;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'omni-agent.js';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function openQuickGuideModal() {
+  let modal = document.getElementById('agentQuickGuideModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'agentQuickGuideModal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:760px;width:94%;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3>Guía Rápida — Descargar y Ejecutar Agente Local</h3>
+          <button class="btn btn-ghost btn-sm" id="closeQuickGuideBtn">Cerrar</button>
+        </div>
+        <p class="subtitle" style="margin-bottom:10px;">
+          El agente corre en tu propia computadora (<strong>http://127.0.0.1:3000</strong>) para leer hardware, USB, ADB, red y controles.
+        </p>
+        <div class="card" style="padding:12px;margin-bottom:10px;">
+          <div class="card-title">1. Linux (Arch, Ubuntu, Debian, Mint, Fedora)</div>
+          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;"># 1) Instalar Node.js si no lo tienes:
+# Arch: sudo pacman -S nodejs
+# Ubuntu/Debian/Mint: sudo apt install -y nodejs
+# Fedora: sudo dnf install -y nodejs
+
+# 2) Ejecutar el agente descargado:
+node ~/Descargas/omni-agent.js</pre>
+        </div>
+        <div class="card" style="padding:12px;margin-bottom:12px;">
+          <div class="card-title">2. Windows (PowerShell)</div>
+          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;"># 1) Instalar Node.js LTS desde nodejs.org o con:
+winget install OpenJS.NodeJS.LTS
+
+# 2) Abrir PowerShell en la carpeta de Descargas y ejecutar:
+node .\\omni-agent.js</pre>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="btn btn-primary btn-sm" id="modalDownloadAgentBtn">Descargar omni-agent.js</button>
+          <a class="btn btn-ghost btn-sm" href="${AGENT_RAW_URL}" target="_blank" rel="noopener">Ver en GitHub</a>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    document.getElementById('closeQuickGuideBtn').onclick = () => modal.classList.add('hidden');
+    document.getElementById('modalDownloadAgentBtn').onclick = downloadAgentFile;
+  }
+  modal.classList.remove('hidden');
+}
+
+function injectAgentActionButtons() {
+  const host = document.getElementById('connectBar') || document.querySelector('.main-content');
+  if (!host || document.getElementById('downloadAgentBtn')) return;
+
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;';
+  wrap.innerHTML = `
+    <button class="btn btn-primary btn-sm" id="downloadAgentBtn">Descargar Agente</button>
+    <button class="btn btn-accent btn-sm" id="howToRunAgentBtn">Cómo ejecutarlo</button>
+  `;
+  host.appendChild(wrap);
+
+  document.getElementById('downloadAgentBtn').onclick = downloadAgentFile;
+  document.getElementById('howToRunAgentBtn').onclick = openQuickGuideModal;
+}
 
 const LEFT_SLOTS = [
   'btn-l',
@@ -222,775 +467,44 @@ function openScreenTestOverlay() {
   window.addEventListener('keydown', escHandler);
 }
 
-function buildIndependentJoyconSvg() {
-  return `
-    <svg id="joyconBigSvg" width="100%" height="440" viewBox="0 0 920 440" style="max-width:960px;">
-      <defs>
-        <linearGradient id="jcBlueBody" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#00c3e3" stop-opacity="0.45"/>
-          <stop offset="100%" stop-color="#0284c7" stop-opacity="0.22"/>
-        </linearGradient>
-        <linearGradient id="jcRedBody" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#ff4554" stop-opacity="0.45"/>
-          <stop offset="100%" stop-color="#dc2626" stop-opacity="0.22"/>
-        </linearGradient>
-      </defs>
-
-      <!-- JOY-CON IZQUIERDO (AZUL) -->
-      <path id="btn-zl" d="M 95 34 Q 165 8 245 22 L 245 40 L 95 40 Z" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
-      <text x="170" y="29" text-anchor="middle" fill="#e0f2fe" font-size="13" font-weight="bold">ZL</text>
-
-      <rect id="btn-l" x="95" y="42" width="150" height="16" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
-      <text x="170" y="54" text-anchor="middle" fill="#e0f2fe" font-size="12" font-weight="bold">L</text>
-
-      <path d="M 165 62 L 258 62 L 258 404 L 165 404 Q 82 404 82 320 L 82 146 Q 82 62 165 62 Z" fill="url(#jcBlueBody)" stroke="#38bdf8" stroke-width="4"/>
-
-      <!-- Riel Izquierdo SL / SR -->
-      <rect x="258" y="76" width="14" height="314" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
-      <rect id="btn-sl-l" x="259" y="114" width="12" height="52" rx="3" fill="#0f172a" stroke="#facc15" stroke-width="1.8"/>
-      <rect id="btn-sr-l" x="259" y="294" width="12" height="52" rx="3" fill="#0f172a" stroke="#facc15" stroke-width="1.8"/>
-
-      <rect id="btn-minus" x="214" y="88" width="26" height="9" rx="3" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/>
-
-      <circle cx="168" cy="148" r="46" fill="#090d16" stroke="#475569" stroke-width="3"/>
-      <circle cx="168" cy="148" r="34" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <circle id="stick-left" cx="168" cy="148" r="22" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/>
-      <circle id="btn-l3" cx="168" cy="148" r="7" fill="none" stroke="#bae6fd" stroke-width="1.5"/>
-
-      <circle id="btn-up" cx="168" cy="226" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="168" y="231" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▲</text>
-
-      <circle id="btn-down" cx="168" cy="286" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="168" y="291" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▼</text>
-
-      <circle id="btn-left" cx="138" cy="256" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="138" y="261" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">◀</text>
-
-      <circle id="btn-right" cx="198" cy="256" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="198" y="261" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">▶</text>
-
-      <rect id="btn-cap" x="198" y="328" width="26" height="26" rx="5" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <circle cx="211" cy="341" r="6" fill="none" stroke="#cbd5e1" stroke-width="1.8"/>
-
-      <!-- JOY-CON DERECHO (ROJO) -->
-      <path id="btn-zr" d="M 675 22 Q 755 8 825 34 L 825 40 L 675 40 Z" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
-      <text x="750" y="29" text-anchor="middle" fill="#fee2e2" font-size="13" font-weight="bold">ZR</text>
-
-      <rect id="btn-r" x="675" y="42" width="150" height="16" rx="6" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
-      <text x="750" y="54" text-anchor="middle" fill="#fee2e2" font-size="12" font-weight="bold">R</text>
-
-      <path d="M 662 62 L 755 62 Q 838 62 838 146 L 838 320 Q 838 404 755 404 L 662 404 Z" fill="url(#jcRedBody)" stroke="#f87171" stroke-width="4"/>
-
-      <!-- Riel Derecho SL / SR -->
-      <rect x="648" y="76" width="14" height="314" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
-      <rect id="btn-sl-r" x="649" y="114" width="12" height="52" rx="3" fill="#0f172a" stroke="#facc15" stroke-width="1.8"/>
-      <rect id="btn-sr-r" x="649" y="294" width="12" height="52" rx="3" fill="#0f172a" stroke="#facc15" stroke-width="1.8"/>
-
-      <path id="btn-plus" d="M 689 82 H 698 V 91 H 707 V 100 H 698 V 109 H 689 V 100 H 680 V 91 H 689 Z" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/>
-
-      <circle id="btn-x" cx="752" cy="122" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="752" y="127" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">X</text>
-
-      <circle id="btn-b" cx="752" cy="182" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="752" y="187" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">B</text>
-
-      <circle id="btn-y" cx="722" cy="152" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="722" y="157" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">Y</text>
-
-      <circle id="btn-a" cx="782" cy="152" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <text x="782" y="157" text-anchor="middle" fill="#fff" font-size="13" font-weight="bold">A</text>
-
-      <circle cx="752" cy="258" r="46" fill="#090d16" stroke="#475569" stroke-width="3"/>
-      <circle cx="752" cy="258" r="34" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <circle id="stick-right" cx="752" cy="258" r="22" fill="#1e293b" stroke="#f87171" stroke-width="3"/>
-      <circle id="btn-r3" cx="752" cy="258" r="7" fill="none" stroke="#fecaca" stroke-width="1.5"/>
-
-      <circle id="btn-home" cx="704" cy="341" r="16" fill="#1e293b" stroke="#f8fafc" stroke-width="2.2"/>
-      <path d="M 697 343 L 704 335 L 711 343 V 349 H 706 V 344 H 702 V 349 H 697 Z" fill="#fff"/>
-    </svg>
-  `;
-}
-
-function resolvePadsForSides(pads) {
-  const active = pads.filter(Boolean);
-  let leftPad = null;
-  let rightPad = null;
-
-  if (state.selectedLeftPadIndex !== 'auto') {
-    const idx = Number(state.selectedLeftPadIndex);
-    leftPad = pads[idx] || active.find((p) => p.index === idx) || null;
-  } else {
-    leftPad = active.find((p) => /\(l\)|left/i.test(p.id)) || active[0] || null;
-  }
-
-  if (state.selectedRightPadIndex !== 'auto') {
-    const idx = Number(state.selectedRightPadIndex);
-    rightPad = pads[idx] || active.find((p) => p.index === idx) || null;
-  } else {
-    rightPad =
-      active.find((p) => /\(r\)|right/i.test(p.id) && p.index !== leftPad?.index) ||
-      active.find((p) => p.index !== leftPad?.index) ||
-      null;
-  }
-
-  return { leftPad, rightPad, active };
-}
-
-function applyDeadzone(v, dz = 0.08) {
-  const num = Number(v || 0);
-  return Math.abs(num) < dz ? 0 : Math.max(-1, Math.min(1, num));
-}
-
-function readAxisPair(gp, cfg, fallbackX, fallbackY) {
-  if (!gp || !Array.isArray(gp.axes)) return { x: 0, y: 0, rawAxes: [] };
-  const rawAxes = gp.axes.map((v, i) => `${i}:${Number(v || 0).toFixed(2)}`);
-  const rx = typeof gp.axes[cfg.x] === 'number' ? gp.axes[cfg.x] : (gp.axes[fallbackX] || 0);
-  const ry = typeof gp.axes[cfg.y] === 'number' ? gp.axes[cfg.y] : (gp.axes[fallbackY] || 0);
-  const x = applyDeadzone(rx);
-  let y = applyDeadzone(ry);
-  if (cfg.invertY) y = -y;
-  return { x, y, rawAxes };
-}
-
-function updateCarbonWear(side, x, y) {
-  const st = state.carbonStats[side];
-  const radius = Math.min(1, Math.hypot(x, y));
-  if (radius > st.maxRadius) st.maxRadius = radius;
-  if (radius < 0.14) st.restDrift = radius;
-
-  const delta = Math.hypot(x - st.prevX, y - st.prevY);
-  if (delta > 0.06 && delta < 0.45) st.jitterCount += 1;
-  st.prevX = x;
-  st.prevY = y;
-
-  let verdict = 'Sin desgaste medido aún (gira el stick al tope y suéltalo)';
-  if (st.maxRadius > 0.4) {
-    if (st.restDrift > 0.14) {
-      verdict = `Posible desgaste de carbones / drift (${st.restDrift.toFixed(2)})`;
-    } else if (st.maxRadius < 0.78) {
-      verdict = `Excursión incompleta (${(st.maxRadius * 100).toFixed(0)}%) — posible carbón gastado`;
-    } else if (st.jitterCount > 80) {
-      verdict = `Micro-saltos (${st.jitterCount}) — revisar pista de carbón`;
-    } else {
-      verdict = `Respuesta limpia — alcance ${(st.maxRadius * 100).toFixed(0)}% y centro estable`;
-    }
-  }
-  return { verdict };
-}
-
-function assignExclusiveSlot(mapObj, rawIdx, slotId) {
-  for (const key of Object.keys(mapObj)) {
-    if (Number(key) === Number(rawIdx) || mapObj[key] === slotId) {
-      delete mapObj[key];
-    }
-  }
-  mapObj[rawIdx] = slotId;
-  saveJoyconLogic();
-}
-
-function openControllerSimulatorModal() {
-  let modal = document.getElementById('controllerSimModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'controllerSimModal';
-    modal.className = 'modal-backdrop';
-    modal.innerHTML = `
-      <div class="modal-card" style="max-width:1060px;width:96%;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
-          <h3>Joy-Con Independientes (L / R) y Lógica Corregida</h3>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <select id="leftPadSelect" class="input" style="width:auto;padding:6px 10px;"></select>
-            <select id="rightPadSelect" class="input" style="width:auto;padding:6px 10px;"></select>
-            <select id="mapProfileSelect" class="input" style="width:auto;padding:6px 10px;">
-              <option value="nintendo_standard">Perfil: Nintendo Estándar</option>
-              <option value="linux_bt_alt">Perfil: Linux BT Alterno (SL/SR separados)</option>
-            </select>
-            <button class="btn btn-ghost btn-sm" id="resetCarbonBtn">Reiniciar Carbones</button>
-            <button class="btn btn-ghost btn-sm" id="closeCtrlSimBtn">Cerrar</button>
-          </div>
-        </div>
-
-        <p class="subtitle" id="ctrlSimStatus" style="margin-bottom:6px;"></p>
-        <p class="subtitle" id="rawPressedBar" style="margin-bottom:6px;color:#fde047;"></p>
-        <p class="subtitle" id="rawAxesBar" style="margin-bottom:10px;color:#93c5fd;"></p>
-
-        <div style="display:flex;justify-content:center;background:#050811;border:1px solid #1e293b;border-radius:16px;padding:10px;">
-          ${buildIndependentJoyconSvg()}
-        </div>
-
-        <div class="grid-3" style="margin-top:12px;">
-          <div class="card" style="padding:12px;">
-            <div class="card-title">Joy-Con Izquierdo (Azul)</div>
-            <div class="stat-big" id="liveStickL" style="font-size:16px;">X: 0.00 | Y: 0.00</div>
-            <p class="subtitle" id="carbonDiagL" style="margin-top:6px;">Esperando movimiento...</p>
-          </div>
-          <div class="card" style="padding:12px;">
-            <div class="card-title">Joy-Con Derecho (Rojo)</div>
-            <div class="stat-big" id="liveStickR" style="font-size:16px;">X: 0.00 | Y: 0.00</div>
-            <p class="subtitle" id="carbonDiagR" style="margin-top:6px;">Esperando movimiento...</p>
-          </div>
-          <div class="card" style="padding:12px;">
-            <div class="card-title">Botones Activos (Índices Crudos)</div>
-            <div class="stat-big" id="liveBtnsBoth" style="font-size:13px;">L: Ninguno | R: Ninguno</div>
-          </div>
-        </div>
-
-        <div class="card" style="margin-top:12px;padding:12px;">
-          <div class="card-title">Calibración del Joy-Con Azul (L) y Ejes del Stick</div>
-          <p class="subtitle" style="margin-bottom:8px;">
-            1) Pulsa un botón de calibración abajo (ej. <strong>[L] SL</strong>). 2) Presiona el botón físico en tu Joy-Con azul para fijarlo:
-          </p>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-            <label class="subtitle">Eje X Azul:</label>
-            <select id="leftAxisXSelect" class="input" style="width:auto;padding:4px 8px;">
-              <option value="0">axes[0]</option>
-              <option value="1">axes[1]</option>
-              <option value="2">axes[2]</option>
-              <option value="3">axes[3]</option>
-            </select>
-            <label class="subtitle">Eje Y Azul:</label>
-            <select id="leftAxisYSelect" class="input" style="width:auto;padding:4px 8px;">
-              <option value="1">axes[1]</option>
-              <option value="0">axes[0]</option>
-              <option value="2">axes[2]</option>
-              <option value="3">axes[3]</option>
-              <option value="4">axes[4]</option>
-              <option value="5">axes[5]</option>
-            </select>
-            <label class="subtitle" style="display:flex;align-items:center;gap:4px;">
-              <input type="checkbox" id="leftInvertYCheck" /> Invertir Eje Y Azul
-            </label>
-          </div>
-          <div id="learnChipsRow" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
-          <p class="subtitle" id="learnFeedback" style="margin-top:8px;color:#86efac;"></p>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-  }
-
-  modal.classList.remove('hidden');
-
-  const leftPadSel = document.getElementById('leftPadSelect');
-  const rightPadSel = document.getElementById('rightPadSelect');
-  const profileSel = document.getElementById('mapProfileSelect');
-  const leftAxisXSel = document.getElementById('leftAxisXSelect');
-  const leftAxisYSel = document.getElementById('leftAxisYSelect');
-  const leftInvertYCheck = document.getElementById('leftInvertYCheck');
-
-  const refreshPadDropdowns = () => {
-    const pads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
-    const lOpts = [`<option value="auto">Lado L: Auto</option>`];
-    const rOpts = [`<option value="auto">Lado R: Auto</option>`];
-    pads.forEach((p, idx) => {
-      if (!p) return;
-      const label = `${idx}: ${p.id.slice(0, 22)}`;
-      lOpts.push(`<option value="${idx}">L -> ${label}</option>`);
-      rOpts.push(`<option value="${idx}">R -> ${label}</option>`);
-    });
-    leftPadSel.innerHTML = lOpts.join('');
-    rightPadSel.innerHTML = rOpts.join('');
-    leftPadSel.value = String(state.selectedLeftPadIndex);
-    rightPadSel.value = String(state.selectedRightPadIndex);
-  };
-
-  refreshPadDropdowns();
-  leftPadSel.onchange = () => {
-    state.selectedLeftPadIndex = leftPadSel.value;
-    saveJoyconLogic();
-  };
-  rightPadSel.onchange = () => {
-    state.selectedRightPadIndex = rightPadSel.value;
-    saveJoyconLogic();
-  };
-
-  profileSel.value = state.mappingProfile;
-  profileSel.onchange = () => {
-    state.mappingProfile = profileSel.value;
-    state.leftMap = { ...BASE_MAPS[state.mappingProfile] };
-    state.rightMap = { ...BASE_MAPS[state.mappingProfile] };
-    saveJoyconLogic();
-  };
-
-  leftAxisXSel.value = String(state.leftAxisIdx.x ?? 0);
-  leftAxisYSel.value = String(state.leftAxisIdx.y ?? 1);
-  leftInvertYCheck.checked = Boolean(state.leftAxisIdx.invertY);
-
-  leftAxisXSel.onchange = () => {
-    state.leftAxisIdx.x = Number(leftAxisXSel.value);
-    saveJoyconLogic();
-  };
-  leftAxisYSel.onchange = () => {
-    state.leftAxisIdx.y = Number(leftAxisYSel.value);
-    saveJoyconLogic();
-  };
-  leftInvertYCheck.onchange = () => {
-    state.leftAxisIdx.invertY = leftInvertYCheck.checked;
-    saveJoyconLogic();
-  };
-
-  document.getElementById('resetCarbonBtn').onclick = () => {
-    state.carbonStats.L = { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 };
-    state.carbonStats.R = { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 };
-    document.getElementById('learnFeedback').textContent = 'Lectura de carbones reiniciada.';
-  };
-
-  const learnButtons = [
-    ['L', 'btn-l', 'L'],
-    ['L', 'btn-zl', 'ZL'],
-    ['L', 'btn-sl-l', 'SL'],
-    ['L', 'btn-sr-l', 'SR'],
-    ['L', 'btn-minus', '-'],
-    ['L', 'btn-cap', 'Captura'],
-    ['L', 'btn-up', '▲'],
-    ['L', 'btn-down', '▼'],
-    ['L', 'btn-left', '◀'],
-    ['L', 'btn-right', '▶'],
-    ['L', 'btn-l3', 'L3'],
-    ['R', 'btn-r', 'R'],
-    ['R', 'btn-zr', 'ZR'],
-    ['R', 'btn-sl-r', 'SL'],
-    ['R', 'btn-sr-r', 'SR'],
-    ['R', 'btn-a', 'A'],
-    ['R', 'btn-b', 'B'],
-    ['R', 'btn-x', 'X'],
-    ['R', 'btn-y', 'Y'],
-    ['R', 'btn-plus', '+'],
-    ['R', 'btn-home', 'Casita']
-  ];
-
-  const chipsRow = document.getElementById('learnChipsRow');
-  chipsRow.innerHTML = learnButtons
-    .map(
-      ([side, slotId, txt]) =>
-        `<button class="btn btn-ghost btn-sm learn-btn" data-side="${side}" data-slot="${slotId}">[${side}] ${txt}</button>`
-    )
-    .join('');
-
-  chipsRow.querySelectorAll('.learn-btn').forEach((b) => {
-    b.onclick = () => {
-      state.learningTarget = { side: b.dataset.side, slotId: b.dataset.slot };
-      document.getElementById('learnFeedback').textContent =
-        `Esperando botón físico para ${b.textContent}...`;
-    };
-  });
-
-  document.getElementById('closeCtrlSimBtn').onclick = () => {
-    modal.classList.add('hidden');
-    state.learningTarget = null;
-    if (state.gamepadAnimId) {
-      cancelAnimationFrame(state.gamepadAnimId);
-      state.gamepadAnimId = null;
-    }
-  };
-
-  const setSlotGlow = (slotId, pressed) => {
-    const el = document.getElementById(slotId);
-    if (!el) return;
-    el.setAttribute('fill', pressed ? '#22c55e' : '#1e293b');
-  };
-
-  let lastPadSignature = '';
-
-  const loop = () => {
-    const pads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
-    const { leftPad, rightPad, active } = resolvePadsForSides(pads);
-    const sig = active.map((p) => `${p.index}:${p.id}`).join('|');
-
-    if (sig !== lastPadSignature) {
-      lastPadSignature = sig;
-      refreshPadDropdowns();
-    }
-
-    for (const sid of ALL_SLOTS) setSlotGlow(sid, false);
-
-    const statusEl = document.getElementById('ctrlSimStatus');
-    const rawPressedEl = document.getElementById('rawPressedBar');
-    const rawAxesEl = document.getElementById('rawAxesBar');
-
-    if (active.length > 0) {
-      const lDesc = leftPad ? `L=[#${leftPad.index} ${leftPad.id.slice(0, 24)}]` : 'L=[Sin asignar]';
-      const rDesc = rightPad ? `R=[#${rightPad.index} ${rightPad.id.slice(0, 24)}]` : 'R=[Sin asignar]';
-      statusEl.textContent = `Mandos activos (${active.length}): ${lDesc} | ${rDesc}`;
-
-      const lAxis = readAxisPair(leftPad, state.leftAxisIdx, 0, 1);
-      const rAxis = readAxisPair(rightPad, state.rightAxisIdx, 2, 3);
-      rawAxesEl.textContent = `Ejes L: ${lAxis.rawAxes.join(', ') || 'N/D'} | Ejes R: ${rAxis.rawAxes.join(', ') || 'N/D'}`;
-
-      const leftCircle = document.getElementById('stick-left');
-      if (leftCircle) {
-        leftCircle.setAttribute('cx', String(168 + lAxis.x * 24));
-        leftCircle.setAttribute('cy', String(148 + lAxis.y * 24));
-      }
-
-      const rightCircle = document.getElementById('stick-right');
-      if (rightCircle) {
-        rightCircle.setAttribute('cx', String(752 + rAxis.x * 24));
-        rightCircle.setAttribute('cy', String(258 + rAxis.y * 24));
-      }
-
-      const lActiveBtns = [];
-      const rActiveBtns = [];
-      const rawIndicesPressed = [];
-
-      if (leftPad) {
-        (leftPad.buttons || []).forEach((btn, idx) => {
-          if (!btn?.pressed) return;
-          rawIndicesPressed.push(`L.btn[${idx}]`);
-          if (state.learningTarget && state.learningTarget.side === 'L') {
-            assignExclusiveSlot(state.leftMap, idx, state.learningTarget.slotId);
-            document.getElementById('learnFeedback').textContent =
-              `Guardado: L.btn[${idx}] -> ${state.learningTarget.slotId.replace('btn-', '').toUpperCase()}.`;
-            state.learningTarget = null;
-          }
-          const slotId = state.leftMap[idx];
-          if (slotId && LEFT_SLOTS.includes(slotId)) {
-            setSlotGlow(slotId, true);
-            lActiveBtns.push(`${slotId.replace('btn-', '').toUpperCase()}[${idx}]`);
-          }
-        });
-      }
-
-      if (rightPad) {
-        (rightPad.buttons || []).forEach((btn, idx) => {
-          if (!btn?.pressed) return;
-          rawIndicesPressed.push(`R.btn[${idx}]`);
-          if (state.learningTarget && state.learningTarget.side === 'R') {
-            assignExclusiveSlot(state.rightMap, idx, state.learningTarget.slotId);
-            document.getElementById('learnFeedback').textContent =
-              `Guardado: R.btn[${idx}] -> ${state.learningTarget.slotId.replace('btn-', '').toUpperCase()}.`;
-            state.learningTarget = null;
-          }
-          const slotId = state.rightMap[idx];
-          if (slotId && RIGHT_SLOTS.includes(slotId)) {
-            setSlotGlow(slotId, true);
-            rActiveBtns.push(`${slotId.replace('btn-', '').toUpperCase()}[${idx}]`);
-          }
-        });
-      }
-
-      rawPressedEl.textContent = `Índices físicos presionados ahora: ${rawIndicesPressed.length ? rawIndicesPressed.join(', ') : 'Ninguno'}`;
-
-      const cL = updateCarbonWear('L', lAxis.x, lAxis.y);
-      const cR = updateCarbonWear('R', rAxis.x, rAxis.y);
-
-      document.getElementById('liveStickL').textContent = `X: ${lAxis.x.toFixed(2)} | Y: ${lAxis.y.toFixed(2)}`;
-      document.getElementById('liveStickR').textContent = `X: ${rAxis.x.toFixed(2)} | Y: ${rAxis.y.toFixed(2)}`;
-      document.getElementById('carbonDiagL').textContent = cL.verdict;
-      document.getElementById('carbonDiagR').textContent = cR.verdict;
-      document.getElementById('liveBtnsBoth').textContent =
-        `L: ${lActiveBtns.length ? lActiveBtns.join(', ') : 'Ninguno'} | R: ${rActiveBtns.length ? rActiveBtns.join(', ') : 'Ninguno'}`;
-    } else {
-      statusEl.textContent = 'No hay mandos activos todavía. Pulsa un botón o mueve un stick en el control.';
-      rawPressedEl.textContent = '';
-      rawAxesEl.textContent = '';
-    }
-
-    state.gamepadAnimId = requestAnimationFrame(loop);
-  };
-
-  if (state.gamepadAnimId) cancelAnimationFrame(state.gamepadAnimId);
-  state.gamepadAnimId = requestAnimationFrame(loop);
-}
-
-function ensureDetectBanner() {
-  let banner = document.getElementById('autoDetectBanner');
-  if (!banner) {
-    banner = document.createElement('div');
-    banner.id = 'autoDetectBanner';
-    banner.className = 'connect-bar hidden';
-    banner.style.borderColor = '#22c55e';
-    const main = document.querySelector('.main-content');
-    main.insertBefore(banner, document.getElementById('heroCard'));
-  }
-  return banner;
-}
-
-function showDetectedPrompt(item) {
-  state.pendingPrompt = item;
-  const banner = ensureDetectBanner();
-  banner.classList.remove('hidden');
-  banner.innerHTML = `
-    <strong style="color:#86efac;">Dispositivo detectado: ${item.label}</strong>
-    <span class="subtitle">¿Quieres analizarlo ahora?</span>
-    <button class="btn btn-primary btn-sm" id="acceptAnalyzeDetectedBtn">Sí, analizar</button>
-    <button class="btn btn-ghost btn-sm" id="dismissDetectedBtn">Ignorar</button>
+function renderConnectBar() {
+  const bar = document.getElementById('connectBar');
+  bar.innerHTML = `
+    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Fire TV / Android (ej. 192.168.0.122)" />
+    <button class="btn btn-accent" id="connectAdbIpBtn">Conectar ADB IP (:5555)</button>
+    <span class="subtitle" id="connectStatusMsg">Listo.</span>
   `;
 
-  document.getElementById('acceptAnalyzeDetectedBtn').onclick = async () => {
-    const target = state.pendingPrompt;
-    banner.classList.add('hidden');
-    state.pendingPrompt = null;
-    if (!target) return;
-    state.device = target.deviceKey;
-    state.tab = 'panel';
-    syncNav();
-    syncTabs();
-    if (target.deviceKey === 'android' || target.deviceKey === 'tv') {
-      await inspectAdbDevice(target.serial, target.deviceKey);
-    } else if (target.deviceKey === 'switch') {
-      state.devices.switch = { connected: true, vid: target.vid, pid: target.pid, data: target };
-      renderAll();
-    } else {
-      await analyzePc();
-    }
-  };
-
-  document.getElementById('dismissDetectedBtn').onclick = () => {
-    banner.classList.add('hidden');
-    state.pendingPrompt = null;
-  };
-}
-
-async function pollAgentAndDevices() {
-  try {
-    const hRes = await fetch(`${AGENT_URL}/api/health`, { signal: AbortSignal.timeout(1500) });
-    if (!hRes.ok) throw new Error('Offline');
-    const hData = await hRes.json();
-    state.agentOnline = Boolean(hData.online);
-    state.agentInfo = hData;
-  } catch (_) {
-    state.agentOnline = false;
-    state.agentInfo = null;
-    state.devices.android.connected = false;
-    state.devices.switch.connected = false;
-    state.devices.tv.connected = false;
-    renderAll();
-    return;
-  }
-
-  try {
-    const sRes = await fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(3500) });
-    const sJson = await sRes.json();
-    if (!sJson.ok) return;
-
-    state.controllers = sJson.controllers || [];
-    state.bluetoothDevices = sJson.bluetoothDevices || [];
-    const currentIds = new Set();
-    const detectedList = [];
-
-    const sw = (sJson.usb || []).find((u) => u.category === 'switch');
-    if (sw) {
-      const id = `usb:${sw.vid}:${sw.pid}`;
-      currentIds.add(id);
-      state.devices.switch = { connected: true, vid: sw.vid, pid: sw.pid, data: sw };
-      detectedList.push({
-        id,
-        deviceKey: 'switch',
-        label: sw.label,
-        vid: sw.vid,
-        pid: sw.pid,
-        description: sw.description,
-        switchModeInfo: sw.switchModeInfo
-      });
-    } else {
-      state.devices.switch = { connected: false, vid: null, pid: null, data: null };
-    }
-
-    const adbList = sJson.adbDevices || [];
-    const activeAdb = adbList[0] || null;
-    if (activeAdb) {
-      const isTv = String(activeAdb.serial).includes(':5555');
-      const key = isTv ? 'tv' : 'android';
-      const id = `adb:${activeAdb.serial}`;
-      currentIds.add(id);
-      if (!state.devices[key].connected || state.devices[key].serial !== activeAdb.serial) {
-        state.devices[key] = { connected: true, serial: activeAdb.serial, data: state.devices[key].data };
-      }
-      detectedList.push({
-        id,
-        deviceKey: key,
-        label: `${isTv ? 'Smart TV ADB' : 'Android ADB'} (${activeAdb.serial})`,
-        serial: activeAdb.serial
-      });
-    } else {
-      state.devices.android = { connected: false, serial: null, data: null };
-      state.devices.tv = { connected: false, serial: null, data: null };
-    }
-
-    for (const item of detectedList) {
-      if (!state.knownIds.has(item.id)) {
-        state.knownIds.add(item.id);
-        showDetectedPrompt(item);
-        break;
-      }
-    }
-
-    for (const oldId of Array.from(state.knownIds)) {
-      if (!currentIds.has(oldId)) state.knownIds.delete(oldId);
-    }
-
-    renderAll();
-  } catch (_) {}
-}
-
-async function analyzePc() {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Agente local desconectado. Inicia el agente en tu PC y pulsa Reintentar.';
-    await pollAgentAndDevices();
-    return;
-  }
-  if (msg) msg.textContent = 'Leyendo hardware, kernel, particiones y sensores de la PC...';
-  try {
-    const [pcRes, auditRes] = await Promise.all([
-      fetch(`${AGENT_URL}/api/pc`),
-      fetch(`${AGENT_URL}/api/pc/audit`).catch(() => null)
-    ]);
-    const json = await pcRes.json();
-    if (json.ok && json.data) {
-      state.devices.pc = { connected: true, data: json.data };
-      if (msg) msg.textContent = `PC analizada: ${json.data.name}`;
-    }
-    if (auditRes && auditRes.ok) {
-      state.pcAudit = await auditRes.json();
-    }
-  } catch (e) {
-    if (msg) msg.textContent = `Error al leer PC: ${e.message}`;
-  }
-  renderAll();
-}
-
-async function runPcStressTest(seconds = 3) {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Agente local desconectado.';
-    return;
-  }
-  if (msg) msg.textContent = `Ejecutando prueba de estrés CPU (${seconds}s)...`;
-  try {
-    const res = await fetch(`${AGENT_URL}/api/pc/stress`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seconds })
-    });
-    const json = await res.json();
-    state.stressResult = json;
-    if (msg) msg.textContent = json.summary || 'Prueba completada.';
-  } catch (e) {
-    state.stressResult = { ok: false, summary: `Error: ${e.message}` };
-  }
-  renderTab();
-}
-
-async function pingBluetoothDevice(mac) {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!state.agentOnline) return;
-  if (msg) msg.textContent = `Consultando estado Bluetooth de ${mac}...`;
-  try {
-    const res = await fetch(`${AGENT_URL}/api/bluetooth/ping`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mac })
-    });
-    state.btTestResult = await res.json();
-    if (msg) msg.textContent = `Estado Bluetooth actualizado para ${mac}.`;
-  } catch (e) {
-    state.btTestResult = { ok: false, mac, output: e.message };
-  }
-  renderTab();
-}
-
-async function inspectAdbDevice(serial, deviceKey = 'android') {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Agente local desconectado.';
-    return;
-  }
-  if (msg) msg.textContent = 'Inspeccionando kernel, pantalla, cámaras y sensores vía ADB...';
-  const q = serial ? `?serial=${encodeURIComponent(serial)}` : '';
-  try {
-    const res = await fetch(`${AGENT_URL}/api/adb/inspect${q}`);
-    const json = await res.json();
-    if (json.ok && json.device?.connected) {
-      const key = json.device.deviceType === 'tv' ? 'tv' : deviceKey;
-      state.devices[key] = { connected: true, serial: json.device.serial, data: json.device };
-      if (msg) msg.textContent = `Inspección completa: ${valOrMissing(json.device.model)}`;
-    } else {
-      state.devices[deviceKey] = { connected: false, serial: null, data: null };
-      if (msg) msg.textContent = json.device?.error || 'No se pudo inspeccionar el dispositivo ADB.';
-    }
-  } catch (e) {
-    if (msg) msg.textContent = `Error ADB: ${e.message}`;
-  }
-  renderAll();
-}
-
-async function runVibratorTest(serial, durationMs = 350) {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Agente local desconectado.';
-    return;
-  }
-  if (msg) msg.textContent = `Ejecutando prueba de vibración (${durationMs} ms)...`;
-  try {
-    const res = await fetch(`${AGENT_URL}/api/adb/test-vibrate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ serial, durationMs })
-    });
-    const json = await res.json();
-    state.vibrateResult = json;
-    if (msg) msg.textContent = json.diagnosticNote || 'Prueba completada.';
-  } catch (e) {
-    state.vibrateResult = { ok: false, error: e.message };
-    if (msg) msg.textContent = `Error en vibración: ${e.message}`;
-  }
-  renderTab();
-}
-
-async function scanNetworkHosts() {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Agente local desconectado para escanear la red.';
-    return;
-  }
-  if (msg) msg.textContent = 'Buscando equipos en la red local, ARP, DNS y puertos...';
-  try {
-    const res = await fetch(`${AGENT_URL}/api/network/scan`);
-    const json = await res.json();
-    if (json.ok) {
-      state.networkScan = json;
-      if (msg) msg.textContent = `Subred ${json.subnet}: ${json.hosts.length} equipo(s) revisados.`;
-    }
-  } catch (e) {
-    if (msg) msg.textContent = `Error al escanear red: ${e.message}`;
-  }
-  renderTab();
-}
-
-async function connectAdbByIp(ip) {
-  const msg = document.getElementById('connectStatusMsg');
-  if (!ip) {
-    if (msg) msg.textContent = 'Escribe o selecciona una IP válida.';
-    return;
-  }
-  if (!state.agentOnline) {
-    if (msg) msg.textContent = 'Inicia el agente local primero.';
-    return;
-  }
-  if (msg) msg.textContent = `Conectando por ADB a ${ip}:5555...`;
-  try {
-    const res = await fetch(`${AGENT_URL}/api/adb/connect-ip`, {
+  document.getElementById('connectAdbIpBtn').onclick = () => {
+    const ip = document.getElementById('adbIpInput').value.trim();
+    if (!ip) return;
+    const msg = document.getElementById('connectStatusMsg');
+    if (msg) msg.textContent = `Conectando por ADB a ${ip}:5555...`;
+    fetch(`${AGENT_URL}/api/adb/connect-ip`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ip, port: 5555 })
-    });
-    const json = await res.json();
-    if (json.ok && json.device?.connected) {
-      state.devices.tv = { connected: true, serial: json.device.serial, data: json.device };
-      state.device = 'tv';
-      state.tab = 'panel';
-      syncNav();
-      syncTabs();
-      renderAll();
-      if (msg) msg.textContent = `Conectado por ADB a ${valOrMissing(json.device.model)}`;
-    } else {
-      if (msg) msg.textContent = json.error || `No se pudo conectar a ${ip}:5555 (verifica que tenga ADB por red activo).`;
-    }
-  } catch (e) {
-    if (msg) msg.textContent = `Error: ${e.message}`;
-  }
+    })
+      .then((r) => r.json())
+      .then((json) => {
+        if (json.ok && json.device?.connected) {
+          state.devices.tv = { connected: true, serial: json.device.serial, data: json.device };
+          state.device = 'tv';
+          state.tab = 'panel';
+          syncNav();
+          syncTabs();
+          renderAll();
+          if (msg) msg.textContent = `Conectado por ADB a ${valOrMissing(json.device.model)}`;
+        } else if (msg) {
+          msg.textContent = json.error || `No se pudo conectar a ${ip}:5555.`;
+        }
+      })
+      .catch((e) => {
+        if (msg) msg.textContent = `Error: ${e.message}`;
+      });
+  };
+
+  injectAgentActionButtons();
 }
 
 function renderModeStatus() {
@@ -1005,7 +519,7 @@ function renderModeStatus() {
   } else {
     dot.classList.remove('live');
     title.textContent = 'Agente Local Desconectado';
-    desc.textContent = 'Sin conexión a 127.0.0.1:3000. El análisis real requiere el agente corriendo en la PC.';
+    desc.textContent = 'Sin conexión a 127.0.0.1:3000. Descarga el agente o revisa cómo ejecutarlo.';
   }
 }
 
@@ -1014,7 +528,7 @@ function renderHero() {
   const meta = {
     pc: ['Esta Computadora', 'Hardware, kernel, auditoría interna, audio/pantalla y prueba de estrés CPU'],
     android: ['Android (ADB)', 'Kernel, pantalla, cámaras, sensores y prueba de vibración vía ADB'],
-    switch: ['Nintendo Switch, Controles y Bluetooth', 'Estado USB Switch, simulador independiente L/R y Bluetooth'],
+    switch: ['Nintendo Switch, Controles y Bluetooth', 'Estado USB Switch y dispositivos conectados'],
     tv: ['Smart TV / Fire TV (ADB IP)', 'Escaneo de red local (ARP/DNS/puertos) y conexión ADB por IP:5555'],
     ios: ['iPhone (Fase 2)', 'Módulo no habilitado en esta versión']
   };
@@ -1031,9 +545,7 @@ function renderHero() {
 
   const displayName = cur.connected
     ? (cur.data?.model || cur.data?.name || cur.data?.label || title)
-    : (state.device === 'switch' && (state.controllers.length > 0 || state.bluetoothDevices.length > 0)
-        ? `Controles / BT detectados (${state.controllers.length + state.bluetoothDevices.length})`
-        : `Sin ${title} conectado`);
+    : `Sin ${title} conectado`;
 
   hero.innerHTML = `
     <div class="hero-visual">${getSvgArt(state.device)}</div>
@@ -1045,23 +557,16 @@ function renderHero() {
         <span class="badge">Pestaña: ${state.tab.toUpperCase()}</span>
       </div>
     </div>
-    <div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-accent" id="heroActionBtn">Analizar a Fondo</button>
+      <button class="btn btn-primary" id="heroDownloadAgentBtn">Descargar Agente</button>
+      <button class="btn btn-ghost" id="heroGuideAgentBtn">Cómo ejecutarlo</button>
     </div>
   `;
 
-  document.getElementById('heroActionBtn').onclick = () => {
-    if (state.device === 'pc') analyzePc();
-    else if (state.device === 'android' || state.device === 'tv') {
-      inspectAdbDevice(cur.serial, state.device);
-    } else if (state.device === 'switch') {
-      state.switchCheckNote =
-        'Nota técnica: Horizon OS (incluso en Atmosphere) mantiene el descriptor USB 057e:2000 y no reenvía los Joy-Con acoplados por cable USB hacia la PC.';
-      pollAgentAndDevices();
-    } else {
-      scanNetworkHosts();
-    }
-  };
+  document.getElementById('heroActionBtn').onclick = () => pollAgentAndDevices();
+  document.getElementById('heroDownloadAgentBtn').onclick = downloadAgentFile;
+  document.getElementById('heroGuideAgentBtn').onclick = openQuickGuideModal;
 }
 
 function kvRows(pairs) {
@@ -1070,493 +575,61 @@ function kvRows(pairs) {
     .join('')}</div>`;
 }
 
-function renderAndroidTab(d) {
-  const mem = d.memory || {};
-  const bat = d.battery || {};
-  const disp = d.display || {};
-  const cams = d.cameras || { lines: [], props: [] };
-  const sensors = d.sensors || [];
-
-  if (state.tab === 'panel') {
-    return `
-      <div class="grid-3">
-        <div class="card">
-          <div class="card-title">Modelo y Sistema</div>
-          <div class="stat-big">${valOrMissing(d.model)}</div>
-          <p class="subtitle">Fabricante: ${valOrMissing(d.manufacturer)} | Android ${valOrMissing(d.androidVersion)} (SDK ${valOrMissing(d.sdk)})</p>
-        </div>
-        <div class="card">
-          <div class="card-title">Memoria RAM</div>
-          <div class="stat-big">${mem.usedPercent != null ? mem.usedPercent + '%' : 'No reportado'}</div>
-          <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, mem.usedPercent || 0)}%"></div></div>
-          <p class="subtitle">${mem.usedMB != null ? mem.usedMB + ' MB' : 'No reportado'} / ${mem.totalMB != null ? mem.totalMB + ' MB' : 'No reportado'}</p>
-        </div>
-        <div class="card">
-          <div class="card-title">Batería y Térmica</div>
-          <div class="stat-big">${bat.level != null ? bat.level + '%' : 'No reportado'}</div>
-          <p class="subtitle">Temp: ${bat.tempC != null ? bat.tempC + '°C' : 'No reportado'} | Voltaje: ${bat.voltageMv != null ? bat.voltageMv + ' mV' : 'No reportado'}</p>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.tab === 'hardware') {
-    const camSummary = cams.lines.length
-      ? cams.lines.join(' // ')
-      : (cams.props.length ? cams.props.join(' // ') : 'No reportado por servicio de cámara');
-    const sensorSummary = sensors.length ? sensors.join(' // ') : 'No reportado por sensorservice';
-
-    return `
-      <div class="card">
-        <div class="card-title">Hardware, Pantalla, Cámaras y Sensores</div>
-        ${kvRows([
-          ['Modelo / Codename', `${valOrMissing(d.model)} (${valOrMissing(d.deviceCodename)})`],
-          ['Fabricante / Marca', `${valOrMissing(d.manufacturer)} / ${valOrMissing(d.brand)}`],
-          ['Plataforma / Hardware', valOrMissing(d.hardwarePlatform)],
-          ['Arquitectura ABI', valOrMissing(d.abi)],
-          ['CPU / /proc/cpuinfo', valOrMissing(d.cpuInfo)],
-          ['Pantalla (resolución / densidad)', `${valOrMissing(disp.size)} | ${valOrMissing(disp.density)}`],
-          ['Refresco / Pista de panel', `${valOrMissing(disp.refreshRate)} | ${valOrMissing(disp.panelHint)}`],
-          ['Cámaras reportadas', camSummary],
-          ['Sensores reportados', sensorSummary],
-          ['Almacenamiento (/data)', valOrMissing(d.storageSummary)]
-        ])}
-      </div>
-    `;
-  }
-
-  if (state.tab === 'system') {
-    return `
-      <div class="card">
-        <div class="card-title">Desglose de Kernel y Sistema Operativo</div>
-        ${kvRows([
-          ['Versión Android', valOrMissing(d.androidVersion)],
-          ['Nivel de API (SDK)', valOrMissing(d.sdk)],
-          ['Parche de seguridad', valOrMissing(d.securityPatch)],
-          ['Compilación (Build)', valOrMissing(d.buildId)],
-          ['Kernel (/proc/version)', valOrMissing(d.kernelVersion)],
-          ['Uname (uname -a)', valOrMissing(d.unameInfo)],
-          ['Serial / Target ADB', valOrMissing(d.serial)]
-        ])}
-      </div>
-    `;
-  }
-
-  if (state.tab === 'battery') {
-    return `
-      <div class="card">
-        <div class="card-title">Diagnóstico de Batería (dumpsys battery)</div>
-        ${kvRows([
-          ['Batería presente', bat.present === null ? 'No reportado' : (bat.present ? 'Sí' : 'No')],
-          ['Nivel de carga', bat.level != null ? `${bat.level}%` : 'No reportado'],
-          ['Temperatura', bat.tempC != null ? `${bat.tempC} °C` : 'No reportado'],
-          ['Voltaje', bat.voltageMv != null ? `${bat.voltageMv} mV` : 'No reportado'],
-          ['Tecnología', valOrMissing(bat.technology)],
-          ['Código de estado', valOrMissing(bat.statusCode)],
-          ['Código de salud', valOrMissing(bat.healthCode)]
-        ])}
-      </div>
-    `;
-  }
-
-  if (state.tab === 'network') {
-    return `
-      <div class="card">
-        <div class="card-title">Red del Dispositivo</div>
-        ${kvRows([
-          ['Direcciones IPv4 reportadas', (d.networkIps || ['No reportado']).join(' | ')],
-          ['Conexión ADB', valOrMissing(d.serial)]
-        ])}
-      </div>
-    `;
-  }
-
-  const vibHtml = state.vibrateResult
-    ? `
-      <div class="diag-item" style="margin-top:12px;">
-        <h4>Resultado de prueba de vibración</h4>
-        <p>${valOrMissing(state.vibrateResult.diagnosticNote || state.vibrateResult.error)}</p>
-        <p class="subtitle" style="margin-top:4px;">Estado vibrador: ${valOrMissing(state.vibrateResult.vibratorState)}</p>
-      </div>
-    `
-    : '';
-
-  return `
-    <div class="card">
-      <div class="card-title">Diagnóstico Activo y Pruebas de Hardware</div>
-      <p class="subtitle" style="margin-bottom:10px;">
-        Ejecuta pruebas sobre el dispositivo conectado por ADB:
-      </p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" id="runVibrateTestBtn">Probar Vibración (350 ms)</button>
-      </div>
-      ${vibHtml}
-    </div>
-  `;
-}
-
-function renderSwitchAndControllersTab() {
-  const sw = state.devices.switch;
-  const info = sw?.data?.switchModeInfo;
-  const ctrlList = state.controllers || [];
-  const btList = state.bluetoothDevices || [];
-
-  const ctrlRows = ctrlList.length
-    ? ctrlList.map((c, idx) => [
-        `Control #${idx + 1} (${c.transport})`,
-        `${c.name} ${c.id ? `[${c.id}]` : ''} ${c.batteryPercent != null ? `| Bat: ${c.batteryPercent}%` : ''}`
-      ])
-    : [['Controles vinculados a la PC', 'Ningún control detectado en este momento']];
-
-  const btRowsHtml = btList.length
-    ? btList
-        .map(
-          (b) => `
-          <div class="kv-row">
-            <span class="kv-key">${b.name} (${b.mac}) — ${b.connected ? 'Conectado' : 'Vinculado'} ${b.batteryPercent != null ? `| Bat: ${b.batteryPercent}%` : ''}</span>
-            <span class="kv-val"><button class="btn btn-accent btn-sm bt-ping-btn" data-mac="${b.mac}">Inspeccionar BT</button></span>
-          </div>
-        `
-        )
-        .join('')
-    : `<div class="kv-row"><span class="kv-key">Dispositivos Bluetooth</span><span class="kv-val">No se detectaron dispositivos Bluetooth vinculados</span></div>`;
-
-  const btPingHtml = state.btTestResult
-    ? `<div class="diag-item" style="margin-top:10px;"><h4>Info Bluetooth (${state.btTestResult.mac})</h4><pre style="white-space:pre-wrap;font-size:12px;">${state.btTestResult.output}</pre></div>`
-    : '';
-
-  if (state.tab === 'system') {
-    return `
-      <div class="card">
-        <div class="card-title">Consulta de Kernel y Modo Switch</div>
-        ${kvRows([
-          ['Estado USB Switch', sw.connected ? 'Conectada' : 'No conectada por USB'],
-          ['Descriptor USB detectado', info ? info.mode : 'Sin consola Switch conectada'],
-          ['Limitación del protocolo USB', info ? info.kernelAccess : 'Sin consola conectada'],
-          ['Detalle técnico', state.switchCheckNote || (info ? info.detail : 'Conecta la Switch para inspeccionar su modo USB.')]
-        ])}
-      </div>
-    `;
-  }
-
-  if (state.tab === 'hardware') {
-    return `
-      <div class="card">
-        <div class="card-title">Hardware Switch, Controles y Bluetooth</div>
-        ${kvRows([
-          ['ID USB Switch', sw.connected ? `${sw.vid}:${sw.pid}` : 'No conectada'],
-          ...ctrlRows
-        ])}
-        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con (L/R)</button>
-        </div>
-      </div>
-      <div class="card" style="margin-top:12px;">
-        <div class="card-title">Dispositivos Bluetooth Detectados</div>
-        <div class="kv-list">${btRowsHtml}</div>
-        ${btPingHtml}
-      </div>
-    `;
-  }
-
-  if (state.tab === 'battery') {
-    const btBat = btList.filter((b) => b.batteryPercent != null).map((b) => [`Batería ${b.name}`, `${b.batteryPercent}%`]);
-    return `
-      <div class="card">
-        <div class="card-title">Batería de Switch y Controles</div>
-        ${kvRows([
-          ['Batería interna consola Switch', sw.connected ? 'No expuesta por USB estándar' : 'Consola no conectada'],
-          ...(btBat.length ? btBat : [['Batería controles Bluetooth', 'Ningún control Bluetooth reportó porcentaje']])
-        ])}
-      </div>
-    `;
-  }
-
-  if (state.tab === 'network') {
-    return `
-      <div class="card">
-        <div class="card-title">Red Wi-Fi de Switch y Escaneo Local</div>
-        ${kvRows([
-          ['Wi-Fi interna de la Switch', sw.connected ? 'No accesible por cable USB' : 'Consola no conectada'],
-          ['Detección en red local', 'Si activas sys-ftpd (5000) o nxlink (28280) en Atmosphere, el escáner de abajo lo detectará.']
-        ])}
-      </div>
-      ${renderNetworkScanCard()}
-    `;
-  }
-
-  if (state.tab === 'diagnostics') {
-    return `
-      <div class="card">
-        <div class="card-title">Simulador Independiente L/R y Calibración Precisa</div>
-        <p class="subtitle" style="margin-bottom:10px;">
-          Abre el simulador para calibrar SL, SR, L, ZL, R, ZR y revisar ejes/carbones:
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con (L/R)</button>
-        </div>
-      </div>
-    `;
-  }
-
-  return `
-    <div class="card">
-      <div class="card-title">Panel Switch, Controles y Bluetooth</div>
-      ${kvRows([
-        ['Estado USB Switch', sw.connected ? 'Conectada' : 'No conectada por USB'],
-        ['Modo / Diagnóstico Switch', info ? info.mode : 'Sin consola Switch conectada'],
-        ['Detalle técnico', info ? info.detail : 'Conecta una Switch por USB o vincula un control.'],
-        ...ctrlRows
-      ])}
-      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" id="openCtrlSimBtn">Abrir Simulador Joy-Con (L/R)</button>
-      </div>
-    </div>
-    <div class="card" style="margin-top:12px;">
-      <div class="card-title">Dispositivos Bluetooth</div>
-      <div class="kv-list">${btRowsHtml}</div>
-      ${btPingHtml}
-    </div>
-  `;
-}
-
-function renderNetworkScanCard() {
-  const scan = state.networkScan;
-  const hosts = scan?.hosts || [];
-
-  const htmlRows = hosts.length
-    ? hosts
-        .map(
-          (h) => `
-          <div class="kv-row">
-            <span class="kv-key">
-              <strong>${h.ip}</strong> (${h.hostname}) — MAC: ${h.mac} | ${h.roleLabel}<br/>
-              <small class="subtitle">Puertos abiertos: ${h.openPorts?.length ? h.openPorts.join(', ') : 'Ninguno de los sondeados'}</small>
-            </span>
-            <span class="kv-val">
-              ${
-                h.canAdbConnect
-                  ? `<button class="btn btn-primary btn-sm net-connect-btn" data-ip="${h.ip}">Conectar ADB :5555</button>`
-                  : 'Sin ADB :5555'
-              }
-            </span>
-          </div>
-        `
-        )
-        .join('')
-    : `<div class="kv-row"><span class="kv-key">Escaneo de red</span><span class="kv-val">Pulsa "Escanear Red Local" para buscar equipos, MACs, nombres y puertos.</span></div>`;
-
-  return `
-    <div class="card" style="margin-top:12px;">
-      <div class="card-title">Descubrimiento en Red Local (ARP, DNS, Puertos y ADB)</div>
-      <p class="subtitle" style="margin-bottom:10px;">
-        Subred: <strong>${valOrMissing(scan?.subnet)}</strong> | IP local: <strong>${valOrMissing(scan?.localIp)}</strong>
-      </p>
-      <button class="btn btn-primary btn-sm" id="scanNetBtn" style="margin-bottom:10px;">Escanear Red Local</button>
-      <div class="kv-list">${htmlRows}</div>
-    </div>
-  `;
-}
-
-function bindDynamicButtons() {
-  const vibBtn = document.getElementById('runVibrateTestBtn');
-  if (vibBtn) {
-    const cur = state.devices[state.device];
-    vibBtn.onclick = () => runVibratorTest(cur.serial, 350);
-  }
-  const simBtn = document.getElementById('openCtrlSimBtn');
-  if (simBtn) simBtn.onclick = openControllerSimulatorModal;
-
-  const scrBtn = document.getElementById('openScreenTestBtn');
-  if (scrBtn) scrBtn.onclick = openScreenTestOverlay;
-
-  const audL = document.getElementById('testAudioLeftBtn');
-  if (audL) audL.onclick = () => playStereoSpeakerTest('left');
-  const audR = document.getElementById('testAudioRightBtn');
-  if (audR) audR.onclick = () => playStereoSpeakerTest('right');
-  const audB = document.getElementById('testAudioBothBtn');
-  if (audB) audB.onclick = () => playStereoSpeakerTest('both');
-
-  const scanBtn = document.getElementById('scanNetBtn');
-  if (scanBtn) scanBtn.onclick = scanNetworkHosts;
-
-  document.querySelectorAll('.net-connect-btn').forEach((b) => {
-    b.onclick = () => connectAdbByIp(b.dataset.ip);
-  });
-
-  document.querySelectorAll('.bt-ping-btn').forEach((b) => {
-    b.onclick = () => pingBluetoothDevice(b.dataset.mac);
-  });
-
-  const stressBtn = document.getElementById('runPcStressBtn');
-  if (stressBtn) stressBtn.onclick = () => runPcStressTest(3);
-}
-
 function renderTab() {
   const container = document.getElementById('tabView');
   const cur = state.devices[state.device];
 
-  if (state.device === 'switch') {
-    container.innerHTML = renderSwitchAndControllersTab();
-    bindDynamicButtons();
-    return;
-  }
-
-  if (state.device === 'tv' && state.tab === 'network') {
-    container.innerHTML = `
-      <div class="card">
-        <div class="card-title">Conexión ADB por Red y Escaneo de Subred</div>
-        <p class="subtitle">
-          Para equipos como Fire TV Stick o Android TV con depuración ADB por red activada, escanea la red o conecta directo por IP.
-        </p>
-      </div>
-      ${renderNetworkScanCard()}
-    `;
-    bindDynamicButtons();
-    return;
-  }
-
   if (!cur.connected || !cur.data) {
-    const mobileHint = /Android|iPhone|iPad/i.test(navigator.userAgent)
-      ? ' Nota: un navegador en teléfono no lee su propio hardware ni ejecuta ADB por sí solo; el agente debe correr en la PC donde se conecta el dispositivo.'
-      : '';
-
     container.innerHTML = `
       <div class="card">
-        <div class="card-title">Sin dispositivo conectado en este módulo</div>
-        <p class="subtitle">
+        <div class="card-title">Agente Local y Guía Rápida</div>
+        <p class="subtitle" style="margin-bottom:10px;">
           ${
             state.agentOnline
-              ? 'Conecta el dispositivo por USB o por IP ADB, o pulsa Analizar a Fondo.'
-              : 'El agente local no responde en http://127.0.0.1:3000. Inícialo en tu PC y pulsa Reintentar.'
-          }${mobileHint}
+              ? 'Agente conectado en http://127.0.0.1:3000. Conecta un dispositivo o pulsa Analizar a Fondo.'
+              : 'Descarga omni-agent.js y ejecútalo en tu PC (Linux o Windows) para conectar este panel con tu hardware.'
+          }
         </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="tabDownloadAgentBtn">Descargar Agente</button>
+          <button class="btn btn-accent btn-sm" id="tabGuideAgentBtn">Cómo ejecutarlo</button>
+        </div>
       </div>
-      ${state.device === 'tv' ? renderNetworkScanCard() : ''}
     `;
-    bindDynamicButtons();
+    document.getElementById('tabDownloadAgentBtn').onclick = downloadAgentFile;
+    document.getElementById('tabGuideAgentBtn').onclick = openQuickGuideModal;
     return;
   }
 
-  if (state.device === 'android' || state.device === 'tv') {
-    container.innerHTML = renderAndroidTab(cur.data) + (state.device === 'tv' ? renderNetworkScanCard() : '');
-    bindDynamicButtons();
-    return;
-  }
-
-  if (state.device === 'pc') {
-    const d = cur.data;
-    if (state.tab === 'panel') {
-      container.innerHTML = `
-        <div class="grid-3">
-          <div class="card">
-            <div class="card-title">CPU (${valOrMissing(d.cpu?.brand)})</div>
-            <div class="stat-big">${d.cpu?.loadPercent != null ? d.cpu.loadPercent + '%' : 'No reportado'}</div>
-            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, d.cpu?.loadPercent || 0)}%"></div></div>
-            <p class="subtitle">Núcleos: ${valOrMissing(d.cpu?.cores)} | Temp: ${d.cpu?.tempC != null ? d.cpu.tempC + '°C' : 'No reportado'}</p>
-          </div>
-          <div class="card">
-            <div class="card-title">Memoria RAM</div>
-            <div class="stat-big">${d.memory?.usedPercent != null ? d.memory.usedPercent + '%' : 'No reportado'}</div>
-            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, d.memory?.usedPercent || 0)}%"></div></div>
-            <p class="subtitle">${d.memory?.usedGB != null ? d.memory.usedGB + ' GB' : 'No reportado'} / ${d.memory?.totalGB != null ? d.memory.totalGB + ' GB' : 'No reportado'}</p>
-          </div>
-          <div class="card">
-            <div class="card-title">Batería</div>
-            <div class="stat-big">${d.battery?.hasBattery ? (d.battery?.percent != null ? d.battery.percent + '%' : 'No reportado') : 'Sin batería'}</div>
-            <p class="subtitle">Cargando: ${d.battery?.isCharging ? 'Sí' : 'No'} | Ciclos: ${valOrMissing(d.battery?.cycleCount)}</p>
-          </div>
-        </div>
-      `;
-    } else if (state.tab === 'hardware') {
-      const fsText = (d.filesystems || []).map((f) => `${f.mount} (${valOrMissing(f.usePercent, '%')} de ${valOrMissing(f.sizeGB, ' GB')})`).join(' | ');
-      const thermText = (d.cpu?.thermalZones || []).length ? d.cpu.thermalZones.join(' | ') : 'No reportado por thermal_zone';
-      container.innerHTML = `<div class="card"><div class="card-title">Hardware, Almacenamiento y Térmica</div>${kvRows([
-        ['Fabricante / CPU', `${valOrMissing(d.cpu?.manufacturer)} - ${valOrMissing(d.cpu?.brand)}`],
-        ['Núcleos lógicos / físicos', `${valOrMissing(d.cpu?.cores)} / ${valOrMissing(d.cpu?.physicalCores)}`],
-        ['GPU', valOrMissing(d.gpu?.[0]?.model)],
-        ['Disco principal', d.storage?.[0]?.device ? `${d.storage[0].device} (${valOrMissing(d.storage[0].sizeGB, ' GB')} | SMART: ${valOrMissing(d.storage[0].smartStatus)})` : 'No reportado'],
-        ['Particiones / Montajes', fsText || 'No reportado'],
-        ['Zonas térmicas', thermText]
-      ])}</div>`;
-    } else if (state.tab === 'system') {
-      const auditHtml = state.pcAudit
-        ? `
-          <div class="card" style="margin-top:12px;">
-            <div class="card-title">Auditoría Interna (Procesos, Puertos Locales y Módulos Kernel)</div>
-            <p class="subtitle"><strong>Procesos con mayor CPU:</strong></p>
-            <pre style="white-space:pre-wrap;font-size:11px;margin:6px 0;">${state.pcAudit.topProcs}</pre>
-            <p class="subtitle"><strong>Puertos en escucha:</strong></p>
-            <pre style="white-space:pre-wrap;font-size:11px;margin:6px 0;">${state.pcAudit.listeningPorts}</pre>
-          </div>
-        `
-        : '';
-      container.innerHTML = `<div class="card"><div class="card-title">Kernel y Sistema Operativo</div>${kvRows([
-        ['Hostname', valOrMissing(d.name)],
-        ['Plataforma / Arch', `${valOrMissing(d.platform)} / ${valOrMissing(d.arch)}`],
-        ['Distribución y Versión', `${valOrMissing(d.os?.distro)} ${valOrMissing(d.os?.release)}`],
-        ['Kernel corto', valOrMissing(d.os?.kernel)],
-        ['Kernel (/proc/version)', valOrMissing(d.os?.kernelFull)],
-        ['Uname (uname -a)', valOrMissing(d.os?.uname)]
-      ])}</div>${auditHtml}`;
-    } else if (state.tab === 'battery') {
-      container.innerHTML = `<div class="card"><div class="card-title">Energía / Batería</div>${kvRows([
-        ['Tiene batería', d.battery?.hasBattery ? 'Sí' : 'No'],
-        ['Porcentaje', d.battery?.percent != null ? `${d.battery.percent}%` : 'No reportado'],
-        ['Cargando', d.battery?.isCharging ? 'Sí' : 'No'],
-        ['Ciclos reportados', valOrMissing(d.battery?.cycleCount)],
-        ['Diagnóstico del contador de ciclos', valOrMissing(d.battery?.cycleNote)]
-      ])}</div>`;
-    } else if (state.tab === 'network') {
-      container.innerHTML = `<div class="card"><div class="card-title">Red Local</div>${kvRows([
-        ['Interfaz', valOrMissing(d.network?.iface)],
-        ['IPv4', valOrMissing(d.network?.ip4)],
-        ['MAC', valOrMissing(d.network?.mac)],
-        ['Velocidad', d.network?.speedMbps ? `${d.network.speedMbps} Mbps` : 'No reportado']
-      ])}</div>` + renderNetworkScanCard();
-      bindDynamicButtons();
-    } else {
-      const stressHtml = state.stressResult
-        ? `<div class="diag-item" style="margin-top:12px;"><h4>Resultado de prueba de estrés CPU</h4><p>${valOrMissing(state.stressResult.summary)}</p></div>`
-        : '';
-      container.innerHTML = `
-        <div class="card">
-          <div class="card-title">Suite de Pruebas de Hardware de Esta Computadora (CPU, Altavoces, Pantalla y Controles)</div>
-          ${kvRows([
-            ['Temperatura CPU actual', d.cpu?.tempC != null ? `${d.cpu.tempC}°C` : 'No reportada por sensores del SO'],
-            ['Uso RAM actual', d.memory?.usedPercent != null ? `${d.memory.usedPercent}%` : 'No reportado'],
-            ['Batería / Ciclos', valOrMissing(d.battery?.cycleNote)]
-          ])}
-          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-primary btn-sm" id="runPcStressBtn">Estrés CPU PC (3s)</button>
-            <button class="btn btn-accent btn-sm" id="testAudioLeftBtn">Altavoz PC Izquierdo (L)</button>
-            <button class="btn btn-accent btn-sm" id="testAudioRightBtn">Altavoz PC Derecho (R)</button>
-            <button class="btn btn-ghost btn-sm" id="openScreenTestBtn">Pantalla PC (RGB)</button>
-            <button class="btn btn-ghost btn-sm" id="openCtrlSimBtn">Simulador Joy-Con (L/R)</button>
-          </div>
-          ${stressHtml}
-        </div>
-      `;
-      bindDynamicButtons();
-    }
-    return;
-  }
-
-  container.innerHTML = `<div class="card"><div class="card-title">Fase 2</div><p class="subtitle">No disponible en esta versión.</p></div>`;
+  const d = cur.data;
+  container.innerHTML = `<div class="card"><div class="card-title">Resumen del Dispositivo</div>${kvRows([
+    ['Nombre / Modelo', valOrMissing(d.name || d.model)],
+    ['Plataforma', valOrMissing(d.platform)],
+    ['Arquitectura', valOrMissing(d.arch)],
+    ['CPU', valOrMissing(d.cpu?.brand)],
+    ['RAM usada', d.memory?.usedGB != null ? `${d.memory.usedGB} GB / ${d.memory.totalGB} GB (${d.memory.usedPercent}%)` : 'No reportado']
+  ])}</div>`;
 }
 
-function renderConnectBar() {
-  const bar = document.getElementById('connectBar');
-  bar.innerHTML = `
-    <input type="text" class="input" id="adbIpInput" placeholder="IP Smart TV / Fire TV / Android (ej. 192.168.0.122)" />
-    <button class="btn btn-accent" id="connectAdbIpBtn">Conectar ADB IP (:5555)</button>
-    <span class="subtitle" id="connectStatusMsg">Listo.</span>
-  `;
+async function pollAgentAndDevices() {
+  try {
+    const hRes = await fetch(`${AGENT_URL}/api/health`, { signal: AbortSignal.timeout(1500) });
+    if (!hRes.ok) throw new Error('Offline');
+    const hData = await hRes.json();
+    state.agentOnline = Boolean(hData.online);
+    state.agentInfo = hData;
 
-  document.getElementById('connectAdbIpBtn').onclick = () => {
-    const ip = document.getElementById('adbIpInput').value.trim();
-    connectAdbByIp(ip);
-  };
+    const pcRes = await fetch(`${AGENT_URL}/api/pc`, { signal: AbortSignal.timeout(2000) });
+    const pcJson = await pcRes.json();
+    if (pcJson.ok && pcJson.data) {
+      state.devices.pc = { connected: true, data: pcJson.data };
+    }
+  } catch (_) {
+    state.agentOnline = false;
+    state.agentInfo = null;
+    state.devices.pc.connected = false;
+  }
+  renderAll();
 }
 
 function syncNav() {
@@ -1575,6 +648,7 @@ function renderAll() {
   renderModeStatus();
   renderHero();
   renderTab();
+  injectAgentActionButtons();
 }
 
 document.querySelectorAll('.nav-item[data-device]').forEach((btn) => {
@@ -1584,7 +658,6 @@ document.querySelectorAll('.nav-item[data-device]').forEach((btn) => {
     syncNav();
     syncTabs();
     renderAll();
-    document.getElementById('sidebar').classList.remove('open');
   });
 });
 
@@ -1596,66 +669,10 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
   });
 });
 
-document.getElementById('analyzeBtn').addEventListener('click', async () => {
-  if (state.device === 'android' || state.device === 'tv') {
-    const cur = state.devices[state.device];
-    await inspectAdbDevice(cur.serial, state.device);
-  } else if (state.device === 'switch') {
-    state.switchCheckNote =
-      'Nota técnica: Horizon OS (incluso en Atmosphere) mantiene el descriptor USB 057e:2000 y no reenvía los Joy-Con acoplados por cable USB hacia la PC.';
-    await pollAgentAndDevices();
-  } else {
-    await analyzePc();
-  }
-});
-
-document.querySelector('.nav-item[data-action="scan-all"]').addEventListener('click', async () => {
-  state.device = 'tv';
-  state.tab = 'network';
-  syncNav();
-  syncTabs();
-  renderAll();
-  await pollAgentAndDevices();
-  await scanNetworkHosts();
-});
-
-document.querySelectorAll('.nav-item[data-action]').forEach((btn) => {
-  const act = btn.dataset.action;
-  if (act === 'scan-all') return;
-  if (act === 'open-report') {
-    btn.addEventListener('click', () => {
-      document.getElementById('reportModal').classList.remove('hidden');
-    });
-  } else {
-    btn.addEventListener('click', async () => {
-      await pollAgentAndDevices();
-      await scanNetworkHosts();
-      const msg = document.getElementById('connectStatusMsg');
-      if (msg) msg.textContent = `Herramienta "${btn.textContent.trim()}" ejecutada sobre el agente local.`;
-    });
-  }
-});
-
-document.getElementById('recheckAgentBtn').addEventListener('click', pollAgentAndDevices);
-
-document.getElementById('menuToggleBtn').addEventListener('click', () => {
-  document.getElementById('sidebar').classList.toggle('open');
-});
-
-document.getElementById('openAgentModalBtn').addEventListener('click', () => {
-  document.getElementById('agentModal').classList.remove('hidden');
-});
-document.getElementById('closeAgentModalBtn').addEventListener('click', () => {
-  document.getElementById('agentModal').classList.add('hidden');
-});
-document.getElementById('continueSimBtn').addEventListener('click', () => {
-  document.getElementById('agentModal').classList.add('hidden');
-});
-document.getElementById('closeReportModalBtn').addEventListener('click', () => {
-  document.getElementById('reportModal').classList.add('hidden');
-});
+document.getElementById('analyzeBtn')?.addEventListener('click', pollAgentAndDevices);
+document.getElementById('recheckAgentBtn')?.addEventListener('click', pollAgentAndDevices);
 
 renderConnectBar();
 renderAll();
 pollAgentAndDevices();
-setInterval(pollAgentAndDevices, 3500);
+setInterval(pollAgentAndDevices, 4000);
