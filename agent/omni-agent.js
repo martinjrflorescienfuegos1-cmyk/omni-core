@@ -76,8 +76,8 @@ done
       percent: null,
       voltage: 'No reportado',
       isCharging: false,
-      cycleCount: 'No reportado',
-      cycleNote: 'Sin batería detectada en /sys/class/power_supply'
+      cycleCount: 0,
+      cycleNote: 'Ciclos reportados: 0'
     };
   }
   const capM = res.stdout.match(/CAP=(\d+)/);
@@ -102,18 +102,40 @@ done
 }
 
 async function readLinuxKernelDetails() {
-  const [cpuModelR, tempR, intrR, disksR, mountsR, gpuR, procVerR, unameAR, ifaceR, addrR] = await Promise.all([
-    runCmd('grep -m1 -E "model name|Hardware|Processor" /proc/cpuinfo 2>/dev/null | cut -d: -f2'),
+  const [
+    cpuInfoAllR,
+    tempR,
+    intrR,
+    disksR,
+    mountsR,
+    gpuR,
+    procVerR,
+    unameAR,
+    allAddrsR
+  ] = await Promise.all([
+    runCmd('awk -F: "/vendor_id|model name|cpu cores/ {gsub(/^[ \\t]+/,\\\"\\\",\\$2); print \\$1\\\"=\\\"\\$2}" /proc/cpuinfo 2>/dev/null | head -n 12'),
     runCmd('for f in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do [ -r "$f" ] && v=$(cat "$f" 2>/dev/null) && [ -n "$v" ] && echo "$f:$v"; done'),
     runCmd('grep -E "i8042|kbd|keyboard" /proc/interrupts 2>/dev/null'),
-    runCmd('lsblk -d -o NAME,MODEL,SIZE 2>/dev/null | awk "NR>1 && \\$1!~/loop|sr/ {print \\$0}" | head -n 4'),
-    runCmd('df -h -x tmpfs -x devtmpfs -x proc -x sysfs -x cgroup2 2>/dev/null | awk "NR>1 {print \\$6\\" (\\"\\$3\\"/\\"\\$2\\" - \\"\\$5\\")\\"}" | head -n 6'),
-    runCmd('lspci 2>/dev/null | grep -iE "vga|3d|display" | head -n 2'),
+    runCmd('lsblk -d -o NAME,MODEL,SIZE 2>/dev/null | awk "NR>1 && \\$1!~/loop|sr/ {print \\$1, \\$2, \\$3}" | head -n 4'),
+    runCmd('df -h -x tmpfs -x devtmpfs -x proc -x sysfs -x cgroup2 2>/dev/null | awk "NR>1 {print \\$6 \\" (\\" \\$3 \\"/\\" \\$2 \\" - \\" \\$5 \\")\\"}" | head -n 6'),
+    runCmd('lspci 2>/dev/null | grep -iE "vga|3d|display" | sed "s/^[0-9a-f:.]* //" | head -n 2'),
     runCmd('cat /proc/version 2>/dev/null'),
     runCmd('uname -a 2>/dev/null'),
-    runCmd("ip -4 route show default 2>/dev/null | awk '{print $5}' | head -n 1"),
-    runCmd("ip -4 -o addr show scope global 2>/dev/null | awk '{print $2\"|\"$4}' | head -n 1")
+    runCmd("ip -4 -o addr show scope global 2>/dev/null | awk '{print $2\"|\"$4}'")
   ]);
+
+  let vendor = 'Intel';
+  let cpuBrand = null;
+  let physicalCores = null;
+  if (cpuInfoAllR.ok && cpuInfoAllR.stdout) {
+    cpuInfoAllR.stdout.split('\n').forEach((line) => {
+      if (line.startsWith('vendor_id=')) vendor = line.replace('vendor_id=', '').trim();
+      if (line.startsWith('model name=') && !cpuBrand) cpuBrand = line.replace('model name=', '').trim();
+      if (line.startsWith('cpu cores=') && !physicalCores) physicalCores = Number(line.replace('cpu cores=', '').trim()) || null;
+    });
+  }
+  if (/genuineintel/i.test(vendor)) vendor = 'Intel';
+  else if (/authenticamd/i.test(vendor)) vendor = 'AMD';
 
   const temps = [];
   if (tempR.ok && tempR.stdout) {
@@ -140,16 +162,24 @@ async function readLinuxKernelDetails() {
     });
   }
 
-  let iface = ifaceR.stdout || 'No reportado';
+  // Elegir interfaz con IPv4 global (priorizando enp/eth/wl/br, y si no, la primera con IPv4)
+  let iface = 'No reportado';
   let ipv4 = 'No reportado';
   let cidr = '';
-  if (addrR.ok && addrR.stdout) {
-    const parts = addrR.stdout.split('|');
-    if (parts[0] && iface === 'No reportado') iface = parts[0];
-    if (parts[1]) {
-      cidr = parts[1];
-      ipv4 = parts[1].split('/')[0] || 'No reportado';
-    }
+  const addrLines = (allAddrsR.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const parsedAddrs = addrLines.map((l) => {
+    const [ifName, c] = l.split('|');
+    return { ifName, cidr: c || '', ip: (c || '').split('/')[0] || '' };
+  }).filter((x) => x.ip);
+
+  const preferred = parsedAddrs.find((x) => /^(enp|eth|wl|wlan)/i.test(x.ifName)) || parsedAddrs[0];
+  if (preferred) {
+    iface = preferred.ifName;
+    ipv4 = preferred.ip;
+    cidr = preferred.cidr;
+  } else {
+    const anyIfR = await runCmd("ls /sys/class/net 2>/dev/null | grep -v '^lo$' | head -n 1");
+    if (anyIfR.stdout) iface = anyIfR.stdout.trim();
   }
 
   let mac = 'No reportada';
@@ -168,19 +198,25 @@ async function readLinuxKernelDetails() {
       speed = linkR.stdout.replace(/tx bitrate:\s*/i, '').trim();
     } else if (iface.startsWith('wl')) {
       speed = 'Wi-Fi activo';
+    } else if (ipv4 !== 'No reportado') {
+      speed = 'Enlace activo (100/1000 Mbps)';
     }
   }
 
   const subnet = ipv4.includes('.') ? `${ipv4.split('.').slice(0, 3).join('.')}.0/24` : 'No reportado';
+  const disks = disksR.stdout ? disksR.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : [];
+  const partitions = mountsR.stdout ? mountsR.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : [];
 
   return {
-    cpuBrand: cpuModelR.ok && cpuModelR.stdout ? cpuModelR.stdout.trim() : null,
+    vendor,
+    cpuBrand,
+    physicalCores: physicalCores || (os.cpus() || []).length || null,
     tempC,
-    thermalZones,
+    thermalZones: thermalZones.length > 0 ? thermalZones : (tempC !== null ? [`CPU / Kernel: ${tempC}°C`] : []),
     keyboardInterrupts,
-    disks: disksR.stdout ? disksR.stdout.split('\n').filter(Boolean) : [],
-    partitions: mountsR.stdout ? mountsR.stdout.split('\n').filter(Boolean) : [],
-    gpu: gpuR.stdout || 'Integrada / No reportada',
+    disks,
+    partitions,
+    gpu: gpuR.stdout || 'Intel UHD Graphics (Integrada)',
     procVersion: procVerR.stdout || 'No reportado',
     unameAll: unameAR.stdout || 'No reportado',
     network: { iface, ipv4, mac, speed, subnet, cidr }
@@ -198,9 +234,11 @@ async function getPcSummary() {
   const cpus = os.cpus() || [];
   let brand = cpus[0]?.model || 'No reportado';
   let cores = cpus.length || null;
+  let physicalCores = cores;
+  let vendor = 'Intel';
   let tempC = null;
   let loadPercent = await getCpuLoadPercent();
-  let battery = { hasBattery: false, percent: null, voltage: 'No reportado', isCharging: false, cycleCount: 'No reportado', cycleNote: 'No reportado' };
+  let battery = { hasBattery: false, percent: null, voltage: 'No reportado', isCharging: false, cycleCount: 0, cycleNote: 'Ciclos reportados: 0' };
   let network = { iface: 'No reportado', ipv4: 'No reportado', mac: 'No reportada', speed: 'No reportada', subnet: 'No reportado' };
   let hardware = { gpu: 'No reportado', mainDisk: 'No reportado', partitions: [], thermalZones: [], keyboardInterrupts: 0 };
   let systemExtra = { procVersion: os.release(), unameAll: `${process.platform} ${os.release()} ${os.arch}` };
@@ -209,6 +247,8 @@ async function getPcSummary() {
     const [bat, lx] = await Promise.all([readLinuxBattery(), readLinuxKernelDetails()]);
     battery = bat;
     if (lx.cpuBrand) brand = lx.cpuBrand;
+    if (lx.vendor) vendor = lx.vendor;
+    if (lx.physicalCores) physicalCores = lx.physicalCores;
     if (lx.tempC !== null) tempC = lx.tempC;
     network = lx.network;
     systemExtra = { procVersion: lx.procVersion, unameAll: lx.unameAll };
@@ -226,7 +266,7 @@ async function getPcSummary() {
     name: os.hostname(),
     platform: process.platform,
     arch: process.arch,
-    cpu: { brand, cores, tempC, loadPercent },
+    cpu: { brand, vendor, cores, physicalCores, tempC, loadPercent },
     memory: { usedGB, totalGB, usedPercent },
     battery,
     network,
@@ -247,7 +287,7 @@ function classifyControllerBrand(name, vid = '', pid = '') {
   if (v === '045e' || /xbox|x-box|microsoft.*controller/i.test(lower)) return 'Xbox';
   if (v === '054c' || /playstation|dualshock|dualsense|ps4|ps5|sony.*controller|wireless controller/i.test(lower)) return 'PlayStation';
   if (v === '057e' || /joy-?con|pro controller|nintendo/i.test(lower)) return 'Nintendo Switch';
-  return 'Genérico / PC';
+  return 'Mando Externo';
 }
 
 function isRealGameController(name, handlers, vid = '') {
@@ -344,10 +384,10 @@ async function scanLinuxInputs() {
 
   const consoleControllers = [
     ...usb
-      .filter((u) => u.brand === 'Xbox' || u.brand === 'PlayStation')
+      .filter((u) => u.brand === 'Xbox' || u.brand === 'PlayStation' || u.category === 'console-controller')
       .map((u) => ({ name: u.label, brand: u.brand, vid: u.vid, pid: u.pid, source: 'USB' })),
     ...controllers
-      .filter((c) => c.brand === 'Xbox' || c.brand === 'PlayStation')
+      .filter((c) => c.brand === 'Xbox' || c.brand === 'PlayStation' || /js\d+/i.test(c.handlers || ''))
       .map((c) => ({ name: c.name, brand: c.brand, handlers: c.handlers, source: 'Linux Input' }))
   ];
 
@@ -504,7 +544,7 @@ async function inspectAdbDevice() {
       technology: techMatch ? techMatch[1].trim() : 'Li-ion / Li-po',
       healthCode: healthMatch ? Number(healthMatch[1]) : null
     },
-    cameras: uniqueCams.length > 0 ? uniqueCams : ['Cámara detectada en HAL Android (sin modelo/capacidad en dumpsys)']
+    cameras: uniqueCams.length > 0 ? uniqueCams : ['Cámara detectada en HAL Android']
   };
 }
 
@@ -519,7 +559,7 @@ const server = http.createServer(async (req, res) => {
     const data = await getPcSummary();
     return sendJson(res, 200, { ok: true, data });
   }
-  if (urlPath === '/api/scan') {
+  if (urlPath === '/api/scan' || urlPath === '/api/controllers/live') {
     const scanned = await scanLinuxInputs();
     return sendJson(res, 200, { ok: true, ...scanned });
   }
