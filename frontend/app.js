@@ -1909,3 +1909,186 @@ setInterval(pollAgentAndDevices, 3500);
     if (typeof renderAll === 'function') renderAll();
   };
 })();
+
+(function attachGuideAndAutoRefreshAllBrowsers() {
+  const AGENT_RAW_URL_AUTO = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+
+  const PORTABLE_AGENT_AUTO_CODE = `const http = require('http');
+const os = require('os');
+const { exec } = require('child_process');
+
+const PORT = process.env.PORT || 3000;
+const HOST = '127.0.0.1';
+
+function runCmd(cmd, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    exec(cmd, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 4 }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: (stdout || '').trim(),
+        stderr: (stderr || '').trim(),
+        error: err ? err.message : null
+      });
+    });
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+  });
+  res.end(JSON.stringify(payload, null, 2));
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') return sendJson(res, 200, { ok: true });
+  const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath === '/api/health') {
+    return sendJson(res, 200, { online: true, hostname: os.hostname(), platform: process.platform, arch: process.arch, port: PORT });
+  }
+  return sendJson(res, 404, { ok: false, error: 'Endpoint no encontrado en el agente' });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(\`OMNI-CORE Agente corriendo en http://\${HOST}:\${PORT}\`);
+});
+`;
+
+  function escAttr(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function makeCmdCard(cmd) {
+    return `
+      <div style="margin-top:8px;border:1px solid #334155;border-radius:10px;background:#050811;overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#0f172a;border-bottom:1px solid #1e293b;">
+          <span style="font-size:11px;color:#93c5fd;font-weight:bold;">COMANDO PARA COPIAR</span>
+          <button type="button" class="btn btn-primary btn-sm copy-auto-guide-btn" data-cmd="${escAttr(cmd)}">Copiar código</button>
+        </div>
+        <pre style="white-space:pre-wrap;font-size:12px;padding:10px;margin:0;color:#f8fafc;background:rgba(56,189,248,0.08);text-decoration:underline;text-underline-offset:3px;">${escAttr(cmd)}</pre>
+      </div>
+    `;
+  }
+
+  function downloadPortableAgentNow() {
+    const src = typeof PORTABLE_AGENT_SOURCE_GUIDE === 'string' ? PORTABLE_AGENT_SOURCE_GUIDE : PORTABLE_AGENT_AUTO_CODE;
+    const blob = new Blob([src], { type: 'application/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'omni-agent.js';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function openInstallGuideNow() {
+    let modal = document.getElementById('omniInstallGuideModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'omniInstallGuideModal';
+      modal.className = 'modal-backdrop';
+      modal.innerHTML = `
+        <div class="modal-card" style="max-width:840px;width:95%;max-height:88vh;overflow-y:auto;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3>Guía de Instalación — Agente Local OMNI-CORE</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="closeOmniInstallGuideBtn">Cerrar</button>
+          </div>
+          <p class="subtitle" style="margin-bottom:12px;">
+            Descarga <strong>omni-agent.js</strong>, copia el comando de tu sistema con <strong>Copiar código</strong> y pégalo en tu terminal.
+          </p>
+          <div class="card" style="padding:12px;margin-bottom:12px;">
+            <div class="card-title">1. Linux basado en Ubuntu / Debian (Ubuntu, Mint, Pop!_OS, Zorin)</div>
+            ${makeCmdCard('sudo apt update && sudo apt install -y nodejs')}
+            ${makeCmdCard('cd ~/Descargas && node omni-agent.js')}
+          </div>
+          <div class="card" style="padding:12px;margin-bottom:12px;">
+            <div class="card-title">2. Linux basado en Arch (Arch, EndeavourOS, Manjaro, Garuda)</div>
+            ${makeCmdCard('sudo pacman -S --needed nodejs')}
+            ${makeCmdCard('cd ~/Descargas && node omni-agent.js')}
+          </div>
+          <div class="card" style="padding:12px;margin-bottom:12px;">
+            <div class="card-title">3. Windows (10 / 11)</div>
+            ${makeCmdCard('winget install OpenJS.NodeJS.LTS')}
+            ${makeCmdCard('cd $HOME\\Downloads; node .\\omni-agent.js')}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+            <button type="button" class="btn btn-primary btn-sm" id="modalInstallDownloadBtn">Descargar Agente</button>
+            <a class="btn btn-ghost btn-sm" href="${AGENT_RAW_URL_AUTO}" target="_blank" rel="noopener">Ver en GitHub</a>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      document.getElementById('closeOmniInstallGuideBtn').onclick = () => modal.classList.add('hidden');
+      document.getElementById('modalInstallDownloadBtn').onclick = downloadPortableAgentNow;
+      modal.querySelectorAll('.copy-auto-guide-btn').forEach((btn) => {
+        btn.onclick = async () => {
+          const cmd = btn.getAttribute('data-cmd') || '';
+          try {
+            await navigator.clipboard.writeText(cmd);
+          } catch (_) {}
+          const prev = btn.textContent;
+          btn.textContent = '¡Copiado!';
+          setTimeout(() => {
+            btn.textContent = prev;
+          }, 1500);
+        };
+      });
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function ensureGuideButtonsVisible() {
+    const bar = document.getElementById('connectBar') || document.querySelector('.main-content');
+    if (!bar || document.getElementById('autoDownloadAgentBtn')) return;
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;';
+    row.innerHTML = `
+      <button type="button" class="btn btn-primary btn-sm" id="autoDownloadAgentBtn">Descargar Agente</button>
+      <button type="button" class="btn btn-accent btn-sm" id="autoHowToRunBtn">Cómo ejecutarlo</button>
+    `;
+    bar.appendChild(row);
+    document.getElementById('autoDownloadAgentBtn').onclick = downloadPortableAgentNow;
+    document.getElementById('autoHowToRunBtn').onclick = openInstallGuideNow;
+  }
+
+  async function triggerFreshBrowserSync() {
+    ensureGuideButtonsVisible();
+    if (typeof pollAgentAndDevices === 'function') {
+      try {
+        await pollAgentAndDevices();
+      } catch (_) {}
+    }
+    if (typeof renderAll === 'function') {
+      try {
+        renderAll();
+      } catch (_) {}
+    }
+    ensureGuideButtonsVisible();
+  }
+
+  if (typeof renderAll === 'function') {
+    const prevAll = renderAll;
+    window.renderAll = function () {
+      prevAll();
+      ensureGuideButtonsVisible();
+    };
+  }
+
+  window.addEventListener('DOMContentLoaded', triggerFreshBrowserSync);
+  window.addEventListener('load', triggerFreshBrowserSync);
+  window.addEventListener('pageshow', triggerFreshBrowserSync);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) triggerFreshBrowserSync();
+  });
+
+  triggerFreshBrowserSync();
+})();
