@@ -2092,3 +2092,124 @@ server.listen(PORT, HOST, () => {
 
   triggerFreshBrowserSync();
 })();
+
+(function attachDetailedDistroAndWindowsGuide() {
+  const AGENT_RAW_URL_FULL = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+
+  function escHtmlAttr(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function stepCmdBlock(label, cmd) {
+    return `
+      <div style="margin-top:8px;border:1px solid #334155;border-radius:10px;background:#050811;overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#0f172a;border-bottom:1px solid #1e293b;">
+          <span style="font-size:11px;color:#93c5fd;font-weight:bold;">${escHtmlAttr(label)}</span>
+          <button type="button" class="btn btn-primary btn-sm copy-step-distro-btn" data-cmd="${escHtmlAttr(cmd)}">Copiar código</button>
+        </div>
+        <pre style="white-space:pre-wrap;font-size:12px;padding:10px;margin:0;color:#f8fafc;background:rgba(56,189,248,0.08);text-decoration:underline;text-underline-offset:3px;">${escHtmlAttr(cmd)}</pre>
+      </div>
+    `;
+  }
+
+  function downloadAgentFile() {
+    const src = typeof PORTABLE_AGENT_SOURCE_GUIDE === 'string'
+      ? PORTABLE_AGENT_SOURCE_GUIDE
+      : `const http=require('http'),os=require('os');http.createServer((q,r)=>{r.writeHead(200,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*'});r.end(JSON.stringify({online:true,hostname:os.hostname()}))}).listen(3000,'127.0.0.1');`;
+    const blob = new Blob([src], { type: 'application/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'omni-agent.js';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function openDetailedGuideModal() {
+    const existing = document.getElementById('omniInstallGuideModal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'omniInstallGuideModal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:880px;width:95%;max-height:90vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3>Guía Paso a Paso por Distribución de Linux y Windows</h3>
+          <button type="button" class="btn btn-ghost btn-sm" id="closeDetailedGuideBtn">Cerrar</button>
+        </div>
+        <p class="subtitle" style="margin-bottom:12px;">
+          Cada sistema tiene sus pasos completos: instalar Node.js, descargar <strong>omni-agent.js</strong> y ejecutarlo.
+        </p>
+
+        <div class="card" style="padding:12px;margin-bottom:12px;">
+          <div class="card-title">Ubuntu / Debian (Ubuntu, Mint, Pop!_OS, Zorin)</div>
+          <p class="subtitle">Paso 1 — Instalar Node.js y curl:</p>
+          ${stepCmdBlock('Paso 1 (Ubuntu/Debian)', 'sudo apt update && sudo apt install -y nodejs curl')}
+          <p class="subtitle" style="margin-top:8px;">Paso 2 — Descargar omni-agent.js a ~/Descargas:</p>
+          ${stepCmdBlock('Paso 2 (Ubuntu/Debian)', 'mkdir -p ~/Descargas && curl -fsSL https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js -o ~/Descargas/omni-agent.js')}
+          <p class="subtitle" style="margin-top:8px;">Paso 3 — Iniciar el agente:</p>
+          ${stepCmdBlock('Paso 3 (Ubuntu/Debian)', 'cd ~/Descargas && node omni-agent.js')}
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:12px;">
+          <div class="card-title">Arch Linux (Arch, EndeavourOS, Manjaro, Garuda)</div>
+          <p class="subtitle">Paso 1 — Instalar Node.js y curl:</p>
+          ${stepCmdBlock('Paso 1 (Arch Linux)', 'sudo pacman -S --needed nodejs curl')}
+          <p class="subtitle" style="margin-top:8px;">Paso 2 — Descargar omni-agent.js a ~/Descargas:</p>
+          ${stepCmdBlock('Paso 2 (Arch Linux)', 'mkdir -p ~/Descargas && curl -fsSL https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js -o ~/Descargas/omni-agent.js')}
+          <p class="subtitle" style="margin-top:8px;">Paso 3 — Iniciar el agente:</p>
+          ${stepCmdBlock('Paso 3 (Arch Linux)', 'cd ~/Descargas && node omni-agent.js')}
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:12px;">
+          <div class="card-title">Windows (10 / 11)</div>
+          <p class="subtitle">Paso 1 — Instalar Node.js LTS:</p>
+          ${stepCmdBlock('Paso 1 (Windows)', 'winget install OpenJS.NodeJS.LTS')}
+          <p class="subtitle" style="margin-top:8px;">Paso 2 — Descargar omni-agent.js en Descargas:</p>
+          ${stepCmdBlock('Paso 2 (Windows)', 'Invoke-WebRequest -Uri "https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js" -OutFile "$HOME\\Downloads\\omni-agent.js"')}
+          <p class="subtitle" style="margin-top:8px;">Paso 3 — Iniciar el agente:</p>
+          ${stepCmdBlock('Paso 3 (Windows)', 'cd $HOME\\Downloads; node .\\omni-agent.js')}
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button type="button" class="btn btn-primary btn-sm" id="downloadAgentFromModalBtn">Descargar Agente</button>
+          <a class="btn btn-ghost btn-sm" href="${AGENT_RAW_URL_FULL}" target="_blank" rel="noopener">Abrir archivo en GitHub</a>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    document.getElementById('closeDetailedGuideBtn').onclick = () => modal.remove();
+    document.getElementById('downloadAgentFromModalBtn').onclick = downloadAgentFile;
+    modal.querySelectorAll('.copy-step-distro-btn').forEach((btn) => {
+      btn.onclick = async () => {
+        const cmd = btn.getAttribute('data-cmd') || '';
+        try {
+          await navigator.clipboard.writeText(cmd);
+        } catch (_) {}
+        const prev = btn.textContent;
+        btn.textContent = '¡Copiado!';
+        setTimeout(() => {
+          btn.textContent = prev;
+        }, 1500);
+      };
+    });
+  }
+
+  function wireGuideButtons() {
+    const dlBtn = document.getElementById('autoDownloadAgentBtn');
+    const runBtn = document.getElementById('autoHowToRunBtn');
+    if (dlBtn) dlBtn.onclick = downloadAgentFile;
+    if (runBtn) runBtn.onclick = openDetailedGuideModal;
+  }
+
+  wireGuideButtons();
+  window.addEventListener('DOMContentLoaded', wireGuideButtons);
+  window.addEventListener('load', wireGuideButtons);
+})();
