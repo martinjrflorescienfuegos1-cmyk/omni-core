@@ -1,4 +1,5 @@
 const AGENT_URL = 'http://127.0.0.1:3000';
+const STORAGE_KEY = 'omni_core_joycon_logic_v1';
 
 const LEFT_SLOTS = [
   'btn-l',
@@ -30,7 +31,6 @@ const RIGHT_SLOTS = [
 
 const ALL_SLOTS = [...LEFT_SLOTS, ...RIGHT_SLOTS];
 
-// Mapeos base sin cruzar SL/SR con L/ZL/R/ZR por defecto
 const BASE_MAPS = {
   nintendo_standard: {
     0: 'btn-b',
@@ -74,6 +74,18 @@ const BASE_MAPS = {
   }
 };
 
+function loadSavedLogic() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+const saved = loadSavedLogic();
+
 const state = {
   agentOnline: false,
   agentInfo: null,
@@ -90,14 +102,14 @@ const state = {
   networkScan: null,
   switchCheckNote: null,
   gamepadAnimId: null,
-  mappingProfile: 'nintendo_standard',
-  leftMap: { ...BASE_MAPS.nintendo_standard },
-  rightMap: { ...BASE_MAPS.nintendo_standard },
-  selectedLeftPadIndex: 'auto',
-  selectedRightPadIndex: 'auto',
-  leftAxisIdx: { x: 0, y: 1 },
-  rightAxisIdx: { x: 2, y: 3 },
-  learningTarget: null, // { side: 'L' | 'R', slotId: string }
+  mappingProfile: saved?.mappingProfile || 'nintendo_standard',
+  leftMap: saved?.leftMap ? { ...saved.leftMap } : { ...BASE_MAPS.nintendo_standard },
+  rightMap: saved?.rightMap ? { ...saved.rightMap } : { ...BASE_MAPS.nintendo_standard },
+  selectedLeftPadIndex: saved?.selectedLeftPadIndex ?? 'auto',
+  selectedRightPadIndex: saved?.selectedRightPadIndex ?? 'auto',
+  leftAxisIdx: saved?.leftAxisIdx || { x: 0, y: 1, invertY: false },
+  rightAxisIdx: saved?.rightAxisIdx || { x: 2, y: 3, invertY: false },
+  learningTarget: null,
   carbonStats: {
     L: { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 },
     R: { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 }
@@ -110,6 +122,23 @@ const state = {
     ios: { connected: false, phase: 'Fase 2', data: null }
   }
 };
+
+function saveJoyconLogic() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        mappingProfile: state.mappingProfile,
+        leftMap: state.leftMap,
+        rightMap: state.rightMap,
+        selectedLeftPadIndex: state.selectedLeftPadIndex,
+        selectedRightPadIndex: state.selectedRightPadIndex,
+        leftAxisIdx: state.leftAxisIdx,
+        rightAxisIdx: state.rightAxisIdx
+      })
+    );
+  } catch (_) {}
+}
 
 function valOrMissing(v, suffix = '') {
   if (v === null || v === undefined || v === '') return 'No reportado';
@@ -216,7 +245,7 @@ function buildIndependentJoyconSvg() {
 
       <path d="M 165 62 L 258 62 L 258 404 L 165 404 Q 82 404 82 320 L 82 146 Q 82 62 165 62 Z" fill="url(#jcBlueBody)" stroke="#38bdf8" stroke-width="4"/>
 
-      <!-- Riel Izquierdo SL / SR (separados y visibles) -->
+      <!-- Riel Izquierdo SL / SR -->
       <rect x="258" y="76" width="14" height="314" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
       <rect id="btn-sl-l" x="259" y="114" width="12" height="52" rx="3" fill="#0f172a" stroke="#facc15" stroke-width="1.8"/>
       <rect id="btn-sr-l" x="259" y="294" width="12" height="52" rx="3" fill="#0f172a" stroke="#facc15" stroke-width="1.8"/>
@@ -288,13 +317,15 @@ function resolvePadsForSides(pads) {
   let rightPad = null;
 
   if (state.selectedLeftPadIndex !== 'auto') {
-    leftPad = pads[Number(state.selectedLeftPadIndex)] || null;
+    const idx = Number(state.selectedLeftPadIndex);
+    leftPad = pads[idx] || active.find((p) => p.index === idx) || null;
   } else {
     leftPad = active.find((p) => /\(l\)|left/i.test(p.id)) || active[0] || null;
   }
 
   if (state.selectedRightPadIndex !== 'auto') {
-    rightPad = pads[Number(state.selectedRightPadIndex)] || null;
+    const idx = Number(state.selectedRightPadIndex);
+    rightPad = pads[idx] || active.find((p) => p.index === idx) || null;
   } else {
     rightPad =
       active.find((p) => /\(r\)|right/i.test(p.id) && p.index !== leftPad?.index) ||
@@ -305,11 +336,19 @@ function resolvePadsForSides(pads) {
   return { leftPad, rightPad, active };
 }
 
-function readAxisPair(gp, pair, fallbackX, fallbackY) {
+function applyDeadzone(v, dz = 0.08) {
+  const num = Number(v || 0);
+  return Math.abs(num) < dz ? 0 : Math.max(-1, Math.min(1, num));
+}
+
+function readAxisPair(gp, cfg, fallbackX, fallbackY) {
   if (!gp || !Array.isArray(gp.axes)) return { x: 0, y: 0, rawAxes: [] };
   const rawAxes = gp.axes.map((v, i) => `${i}:${Number(v || 0).toFixed(2)}`);
-  const x = typeof gp.axes[pair.x] === 'number' ? gp.axes[pair.x] : (gp.axes[fallbackX] || 0);
-  const y = typeof gp.axes[pair.y] === 'number' ? gp.axes[pair.y] : (gp.axes[fallbackY] || 0);
+  const rx = typeof gp.axes[cfg.x] === 'number' ? gp.axes[cfg.x] : (gp.axes[fallbackX] || 0);
+  const ry = typeof gp.axes[cfg.y] === 'number' ? gp.axes[cfg.y] : (gp.axes[fallbackY] || 0);
+  const x = applyDeadzone(rx);
+  let y = applyDeadzone(ry);
+  if (cfg.invertY) y = -y;
   return { x, y, rawAxes };
 }
 
@@ -340,13 +379,13 @@ function updateCarbonWear(side, x, y) {
 }
 
 function assignExclusiveSlot(mapObj, rawIdx, slotId) {
-  // Evita que un mismo índice dispare dos botones distintos por error
   for (const key of Object.keys(mapObj)) {
     if (Number(key) === Number(rawIdx) || mapObj[key] === slotId) {
       delete mapObj[key];
     }
   }
   mapObj[rawIdx] = slotId;
+  saveJoyconLogic();
 }
 
 function openControllerSimulatorModal() {
@@ -358,7 +397,7 @@ function openControllerSimulatorModal() {
     modal.innerHTML = `
       <div class="modal-card" style="max-width:1060px;width:96%;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
-          <h3>Joy-Con Independientes (L / R) y Mapeo Preciso</h3>
+          <h3>Joy-Con Independientes (L / R) y Lógica Corregida</h3>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select id="leftPadSelect" class="input" style="width:auto;padding:6px 10px;"></select>
             <select id="rightPadSelect" class="input" style="width:auto;padding:6px 10px;"></select>
@@ -397,11 +436,18 @@ function openControllerSimulatorModal() {
         </div>
 
         <div class="card" style="margin-top:12px;padding:12px;">
-          <div class="card-title">Calibración Exacta por Botón (incluye SL, SR, L, ZL, R, ZR)</div>
+          <div class="card-title">Calibración del Joy-Con Azul (L) y Ejes del Stick</div>
           <p class="subtitle" style="margin-bottom:8px;">
-            1) Haz clic en el botón de la lista (ej. <strong>[L] SL</strong> o <strong>[L] L</strong>). 2) Pulsa ese botón físico en tu mando para asignarlo sin cruces:
+            1) Pulsa un botón de calibración abajo (ej. <strong>[L] SL</strong>). 2) Presiona el botón físico en tu Joy-Con azul para fijarlo:
           </p>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+            <label class="subtitle">Eje X Azul:</label>
+            <select id="leftAxisXSelect" class="input" style="width:auto;padding:4px 8px;">
+              <option value="0">axes[0]</option>
+              <option value="1">axes[1]</option>
+              <option value="2">axes[2]</option>
+              <option value="3">axes[3]</option>
+            </select>
             <label class="subtitle">Eje Y Azul:</label>
             <select id="leftAxisYSelect" class="input" style="width:auto;padding:4px 8px;">
               <option value="1">axes[1]</option>
@@ -411,6 +457,9 @@ function openControllerSimulatorModal() {
               <option value="4">axes[4]</option>
               <option value="5">axes[5]</option>
             </select>
+            <label class="subtitle" style="display:flex;align-items:center;gap:4px;">
+              <input type="checkbox" id="leftInvertYCheck" /> Invertir Eje Y Azul
+            </label>
           </div>
           <div id="learnChipsRow" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
           <p class="subtitle" id="learnFeedback" style="margin-top:8px;color:#86efac;"></p>
@@ -425,7 +474,9 @@ function openControllerSimulatorModal() {
   const leftPadSel = document.getElementById('leftPadSelect');
   const rightPadSel = document.getElementById('rightPadSelect');
   const profileSel = document.getElementById('mapProfileSelect');
+  const leftAxisXSel = document.getElementById('leftAxisXSelect');
   const leftAxisYSel = document.getElementById('leftAxisYSelect');
+  const leftInvertYCheck = document.getElementById('leftInvertYCheck');
 
   const refreshPadDropdowns = () => {
     const pads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
@@ -439,16 +490,18 @@ function openControllerSimulatorModal() {
     });
     leftPadSel.innerHTML = lOpts.join('');
     rightPadSel.innerHTML = rOpts.join('');
-    leftPadSel.value = state.selectedLeftPadIndex;
-    rightPadSel.value = state.selectedRightPadIndex;
+    leftPadSel.value = String(state.selectedLeftPadIndex);
+    rightPadSel.value = String(state.selectedRightPadIndex);
   };
 
   refreshPadDropdowns();
   leftPadSel.onchange = () => {
     state.selectedLeftPadIndex = leftPadSel.value;
+    saveJoyconLogic();
   };
   rightPadSel.onchange = () => {
     state.selectedRightPadIndex = rightPadSel.value;
+    saveJoyconLogic();
   };
 
   profileSel.value = state.mappingProfile;
@@ -456,11 +509,24 @@ function openControllerSimulatorModal() {
     state.mappingProfile = profileSel.value;
     state.leftMap = { ...BASE_MAPS[state.mappingProfile] };
     state.rightMap = { ...BASE_MAPS[state.mappingProfile] };
+    saveJoyconLogic();
   };
 
-  leftAxisYSel.value = String(state.leftAxisIdx.y);
+  leftAxisXSel.value = String(state.leftAxisIdx.x ?? 0);
+  leftAxisYSel.value = String(state.leftAxisIdx.y ?? 1);
+  leftInvertYCheck.checked = Boolean(state.leftAxisIdx.invertY);
+
+  leftAxisXSel.onchange = () => {
+    state.leftAxisIdx.x = Number(leftAxisXSel.value);
+    saveJoyconLogic();
+  };
   leftAxisYSel.onchange = () => {
     state.leftAxisIdx.y = Number(leftAxisYSel.value);
+    saveJoyconLogic();
+  };
+  leftInvertYCheck.onchange = () => {
+    state.leftAxisIdx.invertY = leftInvertYCheck.checked;
+    saveJoyconLogic();
   };
 
   document.getElementById('resetCarbonBtn').onclick = () => {
@@ -480,6 +546,7 @@ function openControllerSimulatorModal() {
     ['L', 'btn-down', '▼'],
     ['L', 'btn-left', '◀'],
     ['L', 'btn-right', '▶'],
+    ['L', 'btn-l3', 'L3'],
     ['R', 'btn-r', 'R'],
     ['R', 'btn-zr', 'ZR'],
     ['R', 'btn-sl-r', 'SL'],
@@ -523,14 +590,15 @@ function openControllerSimulatorModal() {
     el.setAttribute('fill', pressed ? '#22c55e' : '#1e293b');
   };
 
-  let lastPadCount = -1;
+  let lastPadSignature = '';
 
   const loop = () => {
     const pads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
     const { leftPad, rightPad, active } = resolvePadsForSides(pads);
+    const sig = active.map((p) => `${p.index}:${p.id}`).join('|');
 
-    if (active.length !== lastPadCount) {
-      lastPadCount = active.length;
+    if (sig !== lastPadSignature) {
+      lastPadSignature = sig;
       refreshPadDropdowns();
     }
 
@@ -572,7 +640,7 @@ function openControllerSimulatorModal() {
           if (state.learningTarget && state.learningTarget.side === 'L') {
             assignExclusiveSlot(state.leftMap, idx, state.learningTarget.slotId);
             document.getElementById('learnFeedback').textContent =
-              `Listo: L.btn[${idx}] asignado exclusivamente a ${state.learningTarget.slotId.replace('btn-', '').toUpperCase()}.`;
+              `Guardado: L.btn[${idx}] -> ${state.learningTarget.slotId.replace('btn-', '').toUpperCase()}.`;
             state.learningTarget = null;
           }
           const slotId = state.leftMap[idx];
@@ -590,7 +658,7 @@ function openControllerSimulatorModal() {
           if (state.learningTarget && state.learningTarget.side === 'R') {
             assignExclusiveSlot(state.rightMap, idx, state.learningTarget.slotId);
             document.getElementById('learnFeedback').textContent =
-              `Listo: R.btn[${idx}] asignado exclusivamente a ${state.learningTarget.slotId.replace('btn-', '').toUpperCase()}.`;
+              `Guardado: R.btn[${idx}] -> ${state.learningTarget.slotId.replace('btn-', '').toUpperCase()}.`;
             state.learningTarget = null;
           }
           const slotId = state.rightMap[idx];
