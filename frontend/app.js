@@ -1660,296 +1660,41 @@ renderAll();
 pollAgentAndDevices();
 setInterval(pollAgentAndDevices, 3500);
 
-const AGENT_RAW_URL_GUIDE = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+(function attachNetworkAndControllerPatch() {
+  const originalScan = typeof scanNetworkHosts === 'function' ? scanNetworkHosts : null;
 
-const PORTABLE_AGENT_SOURCE_GUIDE = `const http = require('http');
-const os = require('os');
-const { exec } = require('child_process');
-
-const PORT = process.env.PORT || 3000;
-const HOST = '127.0.0.1';
-
-function runCmd(cmd, timeoutMs = 2500) {
-  return new Promise((resolve) => {
-    exec(cmd, { timeout: timeoutMs }, (err, stdout, stderr) => {
-      resolve({
-        ok: !err,
-        stdout: (stdout || '').trim(),
-        stderr: (stderr || '').trim(),
-        error: err ? err.message : null
-      });
-    });
-  });
-}
-
-function sendJson(res, statusCode, payload) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
-  });
-  res.end(JSON.stringify(payload, null, 2));
-}
-
-async function scanLinuxInputs() {
-  if (process.platform !== 'linux') {
-    return { usb: [], adbDevices: [], bluetoothDevices: [], controllers: [] };
-  }
-
-  const [lsusbRes, adbRes, btRes, inputRes] = await Promise.all([
-    runCmd('lsusb'),
-    runCmd('adb devices'),
-    runCmd('bluetoothctl devices'),
-    runCmd('grep -E "N: Name=|H: Handlers=" /proc/bus/input/devices')
-  ]);
-
-  const usb = [];
-  if (lsusbRes.ok && lsusbRes.stdout) {
-    lsusbRes.stdout.split('\\n').forEach((line) => {
-      const match = line.match(/ID\\s+([0-9a-f]{4}):([0-9a-f]{4})\\s+(.*)$/i);
-      if (!match) return;
-      const vid = match[1].toLowerCase();
-      const pid = match[2].toLowerCase();
-      const label = match[3].trim();
-      const category = vid === '057e' ? 'switch' : 'usb';
-      usb.push({ vid, pid, label, category });
-    });
-  }
-
-  const adbDevices = [];
-  if (adbRes.ok && adbRes.stdout) {
-    adbRes.stdout.split('\\n').slice(1).forEach((line) => {
-      const parts = line.trim().split(/\\s+/);
-      if (parts.length >= 2 && parts[1] === 'device') {
-        adbDevices.push({ serial: parts[0], state: parts[1] });
-      }
-    });
-  }
-
-  const bluetoothDevices = [];
-  if (btRes.ok && btRes.stdout) {
-    btRes.stdout.split('\\n').forEach((line) => {
-      const m = line.match(/^Device\\s+([0-9A-F:]{17})\\s+(.*)$/i);
-      if (m) {
-        bluetoothDevices.push({ mac: m[1], name: m[2].trim(), connected: false });
-      }
-    });
-  }
-
-  const controllers = [];
-  if (inputRes.ok && inputRes.stdout) {
-    const blocks = inputRes.stdout.split(/\\n(?=N: Name=)/);
-    blocks.forEach((b) => {
-      const nameMatch = b.match(/N: Name="([^"]+)"/);
-      const handlerMatch = b.match(/H: Handlers=(.+)/);
-      if (nameMatch && handlerMatch && /js\\d+|event\\d+/i.test(handlerMatch[1])) {
-        controllers.push({
-          name: nameMatch[1],
-          handlers: handlerMatch[1].trim(),
-          transport: 'Linux Input'
-        });
-      }
-    });
-  }
-
-  return { usb, adbDevices, bluetoothDevices, controllers };
-}
-
-async function getPcSummary() {
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const usedMem = totalMem - freeMem;
-  const usedGB = Number((usedMem / 1024 ** 3).toFixed(2));
-  const totalGB = Number((totalMem / 1024 ** 3).toFixed(2));
-  const usedPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : null;
-
-  const cpus = os.cpus() || [];
-  let tempC = null;
-
-  if (process.platform === 'linux') {
-    const tRes = await runCmd('cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n 1');
-    if (tRes.ok && tRes.stdout) {
-      const raw = Number(tRes.stdout.trim());
-      if (!Number.isNaN(raw)) tempC = raw > 1000 ? Number((raw / 1000).toFixed(1)) : raw;
+  window.scanNetworkHosts = async function () {
+    const msg = document.getElementById('connectStatusMsg');
+    if (!state.agentOnline) {
+      if (msg) msg.textContent = 'Agente local desconectado para escanear la red.';
+      return;
     }
-  }
-
-  return {
-    name: os.hostname(),
-    platform: process.platform,
-    arch: process.arch,
-    cpu: {
-      brand: cpus[0]?.model || 'No reportado',
-      cores: cpus.length,
-      tempC
-    },
-    memory: {
-      usedGB,
-      totalGB,
-      usedPercent
-    },
-    os: {
-      distro: process.platform,
-      release: os.release(),
-      kernel: os.release()
+    if (msg) msg.textContent = 'Escaneando red local, ARP y puertos...';
+    try {
+      const res = await fetch(`${AGENT_URL}/api/network/scan`, { signal: AbortSignal.timeout(4000) });
+      const json = await res.json();
+      if (json && json.ok) {
+        state.networkScan = json;
+        if (msg) msg.textContent = `Subred ${json.subnet}: ${json.hosts.length} equipo(s) detectados.`;
+      } else if (originalScan) {
+        await originalScan();
+      }
+    } catch (e) {
+      if (msg) msg.textContent = `Error al escanear red: ${e.message}`;
     }
+    if (typeof renderTab === 'function') renderTab();
   };
-}
 
-const server = http.createServer(async (req, res) => {
-  if (req.method === 'OPTIONS') {
-    return sendJson(res, 200, { ok: true });
+  const scanNavBtn = document.querySelector('.nav-item[data-action="scan-all"]');
+  if (scanNavBtn) {
+    scanNavBtn.onclick = async (ev) => {
+      ev.preventDefault();
+      state.device = 'tv';
+      state.tab = 'network';
+      if (typeof syncNav === 'function') syncNav();
+      if (typeof syncTabs === 'function') syncTabs();
+      if (typeof renderAll === 'function') renderAll();
+      await window.scanNetworkHosts();
+    };
   }
-
-  const urlPath = (req.url || '/').split('?')[0];
-
-  if (urlPath === '/api/health') {
-    return sendJson(res, 200, {
-      online: true,
-      hostname: os.hostname(),
-      platform: process.platform,
-      arch: process.arch,
-      port: PORT
-    });
-  }
-
-  if (urlPath === '/api/pc') {
-    const data = await getPcSummary();
-    return sendJson(res, 200, { ok: true, data });
-  }
-
-  if (urlPath === '/api/scan') {
-    const scanned = await scanLinuxInputs();
-    return sendJson(res, 200, { ok: true, ...scanned });
-  }
-
-  return sendJson(res, 404, { ok: false, error: 'Endpoint no encontrado en el agente' });
-});
-
-server.listen(PORT, HOST, () => {
-  console.log(\`OMNI-CORE Agente corriendo en http://\${HOST}:\${PORT}\`);
-});
-`;
-
-function escapeGuideAttr(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function buildCopyBox(cmd) {
-  return `
-    <div style="margin-top:8px;border:1px solid #334155;border-radius:10px;background:#050811;overflow:hidden;">
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#0f172a;border-bottom:1px solid #1e293b;">
-        <span style="font-size:11px;color:#93c5fd;font-weight:bold;">COMANDO PARA COPIAR</span>
-        <button type="button" class="btn btn-primary btn-sm copy-guide-cmd-btn" data-cmd="${escapeGuideAttr(cmd)}">Copiar código</button>
-      </div>
-      <pre style="white-space:pre-wrap;font-size:12px;padding:10px;margin:0;color:#f8fafc;background:rgba(56,189,248,0.08);text-decoration:underline;text-underline-offset:3px;">${escapeGuideAttr(cmd)}</pre>
-    </div>
-  `;
-}
-
-function triggerAgentDownload() {
-  const blob = new Blob([PORTABLE_AGENT_SOURCE_GUIDE], { type: 'application/javascript;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'omni-agent.js';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
-
-function openAgentGuideModal() {
-  let modal = document.getElementById('omniAgentGuideModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'omniAgentGuideModal';
-    modal.className = 'modal-backdrop';
-    modal.innerHTML = `
-      <div class="modal-card" style="max-width:840px;width:95%;max-height:88vh;overflow-y:auto;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <h3>Descargar y Ejecutar Agente Local — Paso a Paso</h3>
-          <button class="btn btn-ghost btn-sm" id="closeOmniGuideBtn">Cerrar</button>
-        </div>
-        <p class="subtitle" style="margin-bottom:12px;">
-          Descarga <strong>omni-agent.js</strong>, copia el comando que corresponde a tu sistema con <strong>Copiar código</strong> y pégalo en tu terminal.
-        </p>
-        <div class="card" style="padding:12px;margin-bottom:12px;">
-          <div class="card-title">1. Linux basado en Ubuntu / Debian (Ubuntu, Mint, Pop!_OS, Zorin)</div>
-          <p class="subtitle" style="margin-top:6px;">Instala Node.js si no lo tienes y luego ejecuta el agente desde tu carpeta Descargas:</p>
-          ${buildCopyBox('sudo apt update && sudo apt install -y nodejs')}
-          ${buildCopyBox('cd ~/Descargas && node omni-agent.js')}
-        </div>
-        <div class="card" style="padding:12px;margin-bottom:12px;">
-          <div class="card-title">2. Linux basado en Arch (Arch, EndeavourOS, Manjaro, Garuda)</div>
-          <p class="subtitle" style="margin-top:6px;">Instala Node.js y ejecuta omni-agent.js desde Descargas:</p>
-          ${buildCopyBox('sudo pacman -S --needed nodejs')}
-          ${buildCopyBox('cd ~/Descargas && node omni-agent.js')}
-        </div>
-        <div class="card" style="padding:12px;margin-bottom:12px;">
-          <div class="card-title">3. Windows (10 / 11)</div>
-          <p class="subtitle" style="margin-top:6px;">
-            Al descargar <code>omni-agent.js</code>, no hace falta abrirlo con doble clic (si se abre el Bloc de notas, ciérralo). Abre <strong>PowerShell</strong>, instala Node.js LTS si falta y corre el archivo:
-          </p>
-          ${buildCopyBox('winget install OpenJS.NodeJS.LTS')}
-          ${buildCopyBox('cd $HOME\\Downloads; node .\\omni-agent.js')}
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-          <button class="btn btn-primary btn-sm" id="guideDownloadBtn">Descargar Agente</button>
-          <a class="btn btn-ghost btn-sm" href="${AGENT_RAW_URL_GUIDE}" target="_blank" rel="noopener">Ver en GitHub</a>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-    document.getElementById('closeOmniGuideBtn').onclick = () => modal.classList.add('hidden');
-    document.getElementById('guideDownloadBtn').onclick = triggerAgentDownload;
-    modal.querySelectorAll('.copy-guide-cmd-btn').forEach((btn) => {
-      btn.onclick = async () => {
-        const cmd = btn.getAttribute('data-cmd') || '';
-        try {
-          await navigator.clipboard.writeText(cmd);
-        } catch (_) {}
-        const prev = btn.textContent;
-        btn.textContent = '¡Copiado!';
-        setTimeout(() => {
-          btn.textContent = prev;
-        }, 1500);
-      };
-    });
-  }
-  modal.classList.remove('hidden');
-}
-
-function injectAgentActionButtons() {
-  const bar = document.getElementById('connectBar');
-  if (!bar || document.getElementById('omniDownloadAgentBtn')) return;
-  const box = document.createElement('div');
-  box.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;';
-  box.innerHTML = `
-    <button class="btn btn-primary btn-sm" id="omniDownloadAgentBtn">Descargar Agente</button>
-    <button class="btn btn-accent btn-sm" id="omniHowToRunBtn">Cómo ejecutarlo</button>
-  `;
-  bar.appendChild(box);
-  document.getElementById('omniDownloadAgentBtn').onclick = triggerAgentDownload;
-  document.getElementById('omniHowToRunBtn').onclick = openAgentGuideModal;
-}
-
-const origRenderConnectBar = renderConnectBar;
-renderConnectBar = function () {
-  origRenderConnectBar();
-  injectAgentActionButtons();
-};
-
-const origRenderAll = renderAll;
-renderAll = function () {
-  origRenderAll();
-  injectAgentActionButtons();
-};
-
-renderConnectBar();
-renderAll();
+})();
