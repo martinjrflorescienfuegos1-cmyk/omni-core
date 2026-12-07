@@ -1,6 +1,5 @@
 const http = require('http');
 const os = require('os');
-const fs = require('fs');
 const { exec } = require('child_process');
 
 const PORT = process.env.PORT || 3000;
@@ -66,9 +65,6 @@ for d in /sys/class/power_supply/*; do
     echo "STAT=$(cat "$d/status" 2>/dev/null)"
     echo "CYC=$(cat "$d/cycle_count" 2>/dev/null)"
     echo "TECH=$(cat "$d/technology" 2>/dev/null)"
-    echo "VNOW=$(cat "$d/voltage_now" 2>/dev/null)"
-    echo "ENOW=$(cat "$d/energy_now" 2>/dev/null)"
-    echo "EFULL=$(cat "$d/energy_full" 2>/dev/null)"
   fi
 done
 `;
@@ -446,17 +442,37 @@ async function inspectAdbDevice() {
     return { connected: false, error: 'Sin dispositivo ADB conectado' };
   }
 
-  const [modelR, brandR, verR, sdkR, kernelR, memR, batR, dispR, camDumpsysR, camPropR, cpuInfoR] = await Promise.all([
+  const [
+    modelR,
+    brandR,
+    verR,
+    sdkR,
+    secPatchR,
+    buildDispR,
+    kernelR,
+    procVerR,
+    memR,
+    batR,
+    dispR,
+    camSvcR,
+    camDumpsysR,
+    camPropR,
+    cpuInfoR
+  ] = await Promise.all([
     runCmd(`adb -s ${firstSerial} shell getprop ro.product.model`),
     runCmd(`adb -s ${firstSerial} shell getprop ro.product.brand`),
     runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.release`),
     runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.sdk`),
+    runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.security_patch`),
+    runCmd(`adb -s ${firstSerial} shell getprop ro.build.display.id`),
     runCmd(`adb -s ${firstSerial} shell uname -a`),
+    runCmd(`adb -s ${firstSerial} shell cat /proc/version`),
     runCmd(`adb -s ${firstSerial} shell cat /proc/meminfo | head -n 3`),
     runCmd(`adb -s ${firstSerial} shell dumpsys battery`),
     runCmd(`adb -s ${firstSerial} shell wm size`),
+    runCmd(`adb -s ${firstSerial} shell dumpsys camera.service 2>/dev/null | grep -iE "camera|facing|sensor|id|device" | head -n 14`),
     runCmd(`adb -s ${firstSerial} shell dumpsys media.camera 2>/dev/null | grep -iE "camera id|facing|lens|sensor|characteristic|number of cameras" | head -n 16`),
-    runCmd(`adb -s ${firstSerial} shell getprop | grep -iE "camera|cam|sensor" | head -n 10`),
+    runCmd(`adb -s ${firstSerial} shell getprop | grep -iE "camera|cam|sensor|miui.*cam|hyperos.*cam" | head -n 12`),
     runCmd(`adb -s ${firstSerial} shell grep -m1 -E "Hardware|model name|Processor" /proc/cpuinfo | cut -d: -f2`)
   ]);
 
@@ -466,16 +482,27 @@ async function inspectAdbDevice() {
   const usedGB = memTotalKb > 0 && memFreeKb > 0 ? Number(((memTotalKb - memFreeKb) / 1024 / 1024).toFixed(2)) : null;
   const usedPercent = totalGB && usedGB !== null ? Math.round((usedGB / totalGB) * 100) : null;
 
-  const lvlMatch = (batR.stdout || '').match(/level:\s*(\d+)/i);
-  const tempMatch = (batR.stdout || '').match(/temperature:\s*(\d+)/i);
-  const statusMatch = (batR.stdout || '').match(/status:\s*(\d+)/i);
+  const batOut = batR.stdout || '';
+  const lvlMatch = batOut.match(/level:\s*(\d+)/i);
+  const tempMatch = batOut.match(/temperature:\s*(\d+)/i);
+  const statusMatch = batOut.match(/status:\s*(\d+)/i);
+  const voltMatch = batOut.match(/voltage:\s*(\d+)/i);
+  const healthMatch = batOut.match(/health:\s*(\d+)/i);
+  const techMatch = batOut.match(/technology:\s*([^\n]+)/i);
+  const presentMatch = batOut.match(/present:\s*(true|false)/i);
+
+  const voltRaw = voltMatch ? Number(voltMatch[1]) : null;
+  const voltage = voltRaw !== null ? (voltRaw > 100 ? `${(voltRaw / 1000).toFixed(2)} V` : `${voltRaw} V`) : 'No reportado';
 
   const camLines = [
+    ...(camSvcR.stdout || '').split('\n'),
     ...(camDumpsysR.stdout || '').split('\n'),
     ...(camPropR.stdout || '').split('\n')
   ]
     .map((l) => l.trim())
     .filter(Boolean);
+
+  const uniqueCams = [...new Set(camLines)].slice(0, 12);
 
   return {
     connected: true,
@@ -483,16 +510,24 @@ async function inspectAdbDevice() {
     model: [brandR.stdout, modelR.stdout].filter(Boolean).join(' ') || firstSerial,
     androidVersion: verR.stdout || 'No reportado',
     sdk: sdkR.stdout || 'No reportado',
+    securityPatch: secPatchR.stdout || 'No reportado',
+    buildId: buildDispR.stdout || 'No reportado',
     kernel: kernelR.stdout || 'No reportado',
+    procVersion: procVerR.stdout || kernelR.stdout || 'No reportado',
+    unameAll: kernelR.stdout || 'No reportado',
     cpu: { brand: (cpuInfoR.stdout || '').trim() || 'ARM SoC (Android)' },
     display: (dispR.stdout || '').replace(/Physical size:\s*/i, '').trim() || 'No reportado',
     memory: { usedGB, totalGB, usedPercent },
     battery: {
+      present: presentMatch ? presentMatch[1].toLowerCase() === 'true' : true,
       level: lvlMatch ? Number(lvlMatch[1]) : null,
       tempC: tempMatch ? Number((Number(tempMatch[1]) / 10).toFixed(1)) : null,
-      statusCode: statusMatch ? Number(statusMatch[1]) : null
+      statusCode: statusMatch ? Number(statusMatch[1]) : null,
+      voltage,
+      technology: techMatch ? techMatch[1].trim() : 'Li-ion / Li-po',
+      healthCode: healthMatch ? Number(healthMatch[1]) : null
     },
-    cameras: camLines.length > 0 ? camLines.slice(0, 12) : ['Cámara detectada en HAL Android']
+    cameras: uniqueCams.length > 0 ? uniqueCams : ['Cámara detectada en HAL Android']
   };
 }
 

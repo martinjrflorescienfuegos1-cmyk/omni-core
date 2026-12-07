@@ -1840,3 +1840,41 @@ setInterval(pollAgentAndDevices, 3500);
     };
   }
 })();
+
+(function attachFullAndroidCameraAndSystemFields() {
+  function renderAndroidCameraCard() {
+    if (state?.device !== 'android') return;
+    const d = state?.devices?.android?.data;
+    if (!d) return;
+    const host = document.getElementById('tabView') || document.querySelector('.main-content');
+    if (!host) return;
+    let camCard = document.getElementById('androidCamerasDetailCard');
+    if (!camCard) {
+      camCard = document.createElement('div');
+      camCard.id = 'androidCamerasDetailCard';
+      camCard.className = 'card';
+      camCard.style.marginTop = '12px';
+      host.appendChild(camCard);
+    }
+    const cams = Array.isArray(d.cameras) && d.cameras.length > 0 ? d.cameras : ['Sin datos extra de cámara'];
+    camCard.innerHTML = `
+      <div class="card-title">Cámaras y Kernel Detectados (ADB)</div>
+      <div class="kv-list">
+        <div class="kv-row"><span class="kv-key">Parche de seguridad</span><span class="kv-val">${d.securityPatch || 'No reportado'}</span></div>
+        <div class="kv-row"><span class="kv-key">Compilación (Build)</span><span class="kv-val">${d.buildId || 'No reportado'}</span></div>
+        <div class="kv-row"><span class="kv-key">Kernel</span><span class="kv-val">${d.kernel || 'No reportado'}</span></div>
+        <div class="kv-row"><span class="kv-key">Voltaje batería</span><span class="kv-val">${d.battery?.voltage || 'No reportado'}</span></div>
+        <div class="kv-row"><span class="kv-key">Tecnología batería</span><span class="kv-val">${d.battery?.technology || 'No reportado'}</span></div>
+        <div class="kv-row"><span class="kv-key">Entradas de cámara</span><span class="kv-val">${cams.join(' | ')}</span></div>
+      </div>
+    `;
+  }
+
+  if (typeof renderAll === 'function') {
+    const prevRender = renderAll;
+    window.renderAll = function () {
+      prevRender();
+      renderAndroidCameraCard();
+    };
+  }
+})();
