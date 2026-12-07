@@ -1698,3 +1698,49 @@ setInterval(pollAgentAndDevices, 3500);
     };
   }
 })();
+
+(function attachAdbAndSwitchSyncPatch() {
+  if (typeof pollAgentAndDevices !== 'function') return;
+  const prevPoll = pollAgentAndDevices;
+
+  window.pollAgentAndDevices = async function () {
+    await prevPoll();
+    if (!state.agentOnline) {
+      if (state.devices?.android) state.devices.android.connected = false;
+      if (state.devices?.switch) state.devices.switch.connected = false;
+      if (typeof renderAll === 'function') renderAll();
+      return;
+    }
+
+    try {
+      const scanRes = await fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(2500) });
+      const scanJson = await scanRes.json();
+      if (scanJson && scanJson.ok) {
+        state.controllers = Array.isArray(scanJson.controllers) ? scanJson.controllers : [];
+        state.bluetoothDevices = Array.isArray(scanJson.bluetoothDevices) ? scanJson.bluetoothDevices : [];
+        const swUsb = (scanJson.usb || []).find((u) => u.vid === '057e');
+        if (swUsb) {
+          state.devices.switch = { connected: true, vid: swUsb.vid, pid: swUsb.pid, data: swUsb };
+        } else {
+          state.devices.switch = { connected: false, vid: null, pid: null, data: null };
+        }
+
+        if (Array.isArray(scanJson.adbDevices) && scanJson.adbDevices.length > 0) {
+          const adbRes = await fetch(`${AGENT_URL}/api/adb/inspect`, { signal: AbortSignal.timeout(3500) });
+          const adbJson = await adbRes.json();
+          if (adbJson && adbJson.ok && adbJson.device?.connected) {
+            state.devices.android = {
+              connected: true,
+              serial: adbJson.device.serial,
+              data: adbJson.device
+            };
+          }
+        } else if (state.devices?.android) {
+          state.devices.android.connected = false;
+        }
+      }
+    } catch (_) {}
+
+    if (typeof renderAll === 'function') renderAll();
+  };
+})();

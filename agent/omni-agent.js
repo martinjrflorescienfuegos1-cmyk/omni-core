@@ -1,12 +1,11 @@
 const http = require('http');
 const os = require('os');
-const fs = require('fs');
 const { exec } = require('child_process');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '127.0.0.1';
 
-function runCmd(cmd, timeoutMs = 3000) {
+function runCmd(cmd, timeoutMs = 3500) {
   return new Promise((resolve) => {
     exec(cmd, { timeout: timeoutMs }, (err, stdout, stderr) => {
       resolve({
@@ -77,7 +76,7 @@ done
       percent: null,
       isCharging: false,
       cycleCount: 'No reportado',
-      cycleNote: 'Sin batería detectada en /sys/class/power_supply (equipo sin batería o driver no expone type=Battery)'
+      cycleNote: 'Sin batería detectada en /sys/class/power_supply'
     };
   }
   const capM = res.stdout.match(/CAP=(\d+)/);
@@ -154,8 +153,7 @@ async function scanLinuxInputs() {
       const vid = match[1].toLowerCase();
       const pid = match[2].toLowerCase();
       const label = match[3].trim();
-      const category = vid === '057e' ? 'switch' : 'usb';
-      usb.push({ vid, pid, label, category });
+      usb.push({ vid, pid, label, category: vid === '057e' ? 'switch' : 'usb' });
     });
   }
 
@@ -256,6 +254,63 @@ async function scanLocalNetworkAndPorts() {
   return { ok: true, localIp, subnet, hosts };
 }
 
+async function inspectAdbDevice() {
+  const devRes = await runCmd('adb devices');
+  const firstSerial = (devRes.stdout || '')
+    .split('\n')
+    .slice(1)
+    .map((l) => l.trim().split(/\s+/))
+    .find((p) => p.length >= 2 && p[1] === 'device')?.[0];
+
+  if (!firstSerial) {
+    return { connected: false, error: 'Sin dispositivo ADB conectado' };
+  }
+
+  const [modelR, brandR, verR, sdkR, kernelR, memR, batR, camR] = await Promise.all([
+    runCmd(`adb -s ${firstSerial} shell getprop ro.product.model`),
+    runCmd(`adb -s ${firstSerial} shell getprop ro.product.brand`),
+    runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.release`),
+    runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.sdk`),
+    runCmd(`adb -s ${firstSerial} shell uname -a`),
+    runCmd(`adb -s ${firstSerial} shell cat /proc/meminfo | head -n 3`),
+    runCmd(`adb -s ${firstSerial} shell dumpsys battery`),
+    runCmd(`adb -s ${firstSerial} shell dumpsys media.camera | grep -E "Camera ID|Facing|Sensor" | head -n 12`)
+  ]);
+
+  const memTotalKb = Number((memR.stdout || '').match(/MemTotal:\s*(\d+)/i)?.[1] || 0);
+  const memFreeKb = Number((memR.stdout || '').match(/MemAvailable:\s*(\d+)/i)?.[1] || (memR.stdout || '').match(/MemFree:\s*(\d+)/i)?.[1] || 0);
+  const totalGB = memTotalKb > 0 ? Number((memTotalKb / 1024 / 1024).toFixed(2)) : null;
+  const usedGB = memTotalKb > 0 && memFreeKb > 0 ? Number(((memTotalKb - memFreeKb) / 1024 / 1024).toFixed(2)) : null;
+  const usedPercent = totalGB && usedGB !== null ? Math.round((usedGB / totalGB) * 100) : null;
+
+  const lvlMatch = (batR.stdout || '').match(/level:\s*(\d+)/i);
+  const tempMatch = (batR.stdout || '').match(/temperature:\s*(\d+)/i);
+
+  const cameras = (camR.stdout || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  return {
+    connected: true,
+    serial: firstSerial,
+    model: [brandR.stdout, modelR.stdout].filter(Boolean).join(' ') || firstSerial,
+    androidVersion: verR.stdout || 'No reportado',
+    sdk: sdkR.stdout || 'No reportado',
+    kernel: kernelR.stdout || 'No reportado',
+    memory: {
+      usedGB,
+      totalGB,
+      usedPercent
+    },
+    battery: {
+      level: lvlMatch ? Number(lvlMatch[1]) : null,
+      tempC: tempMatch ? Number((Number(tempMatch[1]) / 10).toFixed(1)) : null
+    },
+    cameras: cameras.length > 0 ? cameras : ['Cámara detectada por sistema (sin detalle extra en dumpsys)']
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return sendJson(res, 200, { ok: true });
   const urlPath = (req.url || '/').split('?')[0];
@@ -276,33 +331,8 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, net);
   }
   if (urlPath === '/api/adb/inspect') {
-    const devRes = await runCmd('adb devices');
-    const firstSerial = (devRes.stdout || '').split('\n').slice(1).map((l) => l.trim().split(/\s+/)[0]).find(Boolean);
-    if (!firstSerial) {
-      return sendJson(res, 200, { ok: true, device: { connected: false, error: 'Sin dispositivo ADB conectado' } });
-    }
-    const [modelR, verR, sdkR, batR] = await Promise.all([
-      runCmd(`adb -s ${firstSerial} shell getprop ro.product.model`),
-      runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.release`),
-      runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.sdk`),
-      runCmd(`adb -s ${firstSerial} shell dumpsys battery`)
-    ]);
-    const lvlMatch = (batR.stdout || '').match(/level:\s*(\d+)/i);
-    const tempMatch = (batR.stdout || '').match(/temperature:\s*(\d+)/i);
-    return sendJson(res, 200, {
-      ok: true,
-      device: {
-        connected: true,
-        serial: firstSerial,
-        model: modelR.stdout || firstSerial,
-        androidVersion: verR.stdout || null,
-        sdk: sdkR.stdout || null,
-        battery: {
-          level: lvlMatch ? Number(lvlMatch[1]) : null,
-          tempC: tempMatch ? Number((Number(tempMatch[1]) / 10).toFixed(1)) : null
-        }
-      }
-    });
+    const device = await inspectAdbDevice();
+    return sendJson(res, 200, { ok: true, device });
   }
 
   return sendJson(res, 404, { ok: false, error: 'Endpoint no encontrado en el agente' });
