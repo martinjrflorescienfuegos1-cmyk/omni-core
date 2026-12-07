@@ -65,6 +65,7 @@ for d in /sys/class/power_supply/*; do
     echo "STAT=$(cat "$d/status" 2>/dev/null)"
     echo "CYC=$(cat "$d/cycle_count" 2>/dev/null)"
     echo "TECH=$(cat "$d/technology" 2>/dev/null)"
+    echo "VNOW=$(cat "$d/voltage_now" 2>/dev/null)"
   fi
 done
 `;
@@ -73,6 +74,7 @@ done
     return {
       hasBattery: false,
       percent: null,
+      voltage: 'No reportado',
       isCharging: false,
       cycleCount: 'No reportado',
       cycleNote: 'Sin batería detectada en /sys/class/power_supply'
@@ -82,11 +84,15 @@ done
   const statM = res.stdout.match(/STAT=([^\n]+)/);
   const cycM = res.stdout.match(/CYC=(\d+)/);
   const techM = res.stdout.match(/TECH=([^\n]+)/);
+  const vNowM = res.stdout.match(/VNOW=(\d+)/);
   const percent = capM ? Number(capM[1]) : null;
   const status = statM ? statM[1].trim() : '';
+  const vRaw = vNowM ? Number(vNowM[1]) : null;
+  const voltage = vRaw !== null ? (vRaw > 100000 ? `${(vRaw / 1000000).toFixed(2)} V` : `${(vRaw / 1000).toFixed(2)} V`) : 'No reportado';
   return {
     hasBattery: percent !== null,
     percent,
+    voltage,
     status: status || 'Desconocido',
     technology: techM ? techM[1].trim() : null,
     isCharging: /charging/i.test(status) && !/discharging/i.test(status),
@@ -161,7 +167,7 @@ async function readLinuxKernelDetails() {
     } else if (linkR.stdout) {
       speed = linkR.stdout.replace(/tx bitrate:\s*/i, '').trim();
     } else if (iface.startsWith('wl')) {
-      speed = 'Wi-Fi activo (ver iw)';
+      speed = 'Wi-Fi activo';
     }
   }
 
@@ -181,31 +187,20 @@ async function readLinuxKernelDetails() {
   };
 }
 
-async function readWindowsSummary() {
-  const psCmd = `powershell -NoProfile -Command "$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfLogicalProcessors,LoadPercentage; $os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,TotalVisibleMemorySize,FreePhysicalMemory; $bat = Get-CimInstance Win32_Battery | Select-Object -First 1 EstimatedChargeRemaining,BatteryStatus; $dsk = Get-CimInstance Win32_DiskDrive | Select-Object Model,Size; @{ cpu=$cpu; os=$os; bat=$bat; dsk=$dsk } | ConvertTo-Json -Compress"`;
-  const res = await runCmd(psCmd, 6000);
-  if (!res.ok || !res.stdout) return null;
-  try {
-    return JSON.parse(res.stdout);
-  } catch (_) {
-    return null;
-  }
-}
-
 async function getPcSummary() {
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const usedMem = totalMem - freeMem;
-  let usedGB = Number((usedMem / 1024 ** 3).toFixed(2));
-  let totalGB = Number((totalMem / 1024 ** 3).toFixed(2));
-  let usedPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : null;
+  const usedGB = Number((usedMem / 1024 ** 3).toFixed(2));
+  const totalGB = Number((totalMem / 1024 ** 3).toFixed(2));
+  const usedPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : null;
 
   const cpus = os.cpus() || [];
   let brand = cpus[0]?.model || 'No reportado';
   let cores = cpus.length || null;
   let tempC = null;
   let loadPercent = await getCpuLoadPercent();
-  let battery = { hasBattery: false, percent: null, isCharging: false, cycleCount: 'No reportado', cycleNote: 'No reportado' };
+  let battery = { hasBattery: false, percent: null, voltage: 'No reportado', isCharging: false, cycleCount: 'No reportado', cycleNote: 'No reportado' };
   let network = { iface: 'No reportado', ipv4: 'No reportado', mac: 'No reportada', speed: 'No reportada', subnet: 'No reportado' };
   let hardware = { gpu: 'No reportado', mainDisk: 'No reportado', partitions: [], thermalZones: [], keyboardInterrupts: 0 };
   let systemExtra = { procVersion: os.release(), unameAll: `${process.platform} ${os.release()} ${os.arch}` };
@@ -225,34 +220,6 @@ async function getPcSummary() {
       thermalZones: lx.thermalZones,
       keyboardInterrupts: lx.keyboardInterrupts
     };
-  } else if (process.platform === 'win32') {
-    const win = await readWindowsSummary();
-    if (win) {
-      if (win.cpu?.Name) brand = String(win.cpu.Name).trim();
-      if (win.cpu?.NumberOfLogicalProcessors) cores = Number(win.cpu.NumberOfLogicalProcessors);
-      if (typeof win.cpu?.LoadPercentage === 'number') loadPercent = win.cpu.LoadPercentage;
-      if (win.os?.TotalVisibleMemorySize && win.os?.FreePhysicalMemory) {
-        const totKb = Number(win.os.TotalVisibleMemorySize);
-        const freeKb = Number(win.os.FreePhysicalMemory);
-        totalGB = Number((totKb / 1024 / 1024).toFixed(2));
-        usedGB = Number(((totKb - freeKb) / 1024 / 1024).toFixed(2));
-        usedPercent = Math.round(((totKb - freeKb) / totKb) * 100);
-      }
-      if (win.bat && typeof win.bat.EstimatedChargeRemaining === 'number') {
-        battery = {
-          hasBattery: true,
-          percent: Number(win.bat.EstimatedChargeRemaining),
-          isCharging: Number(win.bat.BatteryStatus) === 2,
-          cycleCount: 'No reportado',
-          cycleNote: `Estado Windows código ${win.bat.BatteryStatus ?? 'N/A'}`
-        };
-      }
-      hardware.disks = Array.isArray(win.dsk)
-        ? win.dsk.map((d) => `${d.Model || 'Disco'} (${Math.round((Number(d.Size || 0) / 1024 ** 3))} GB)`)
-        : [];
-      hardware.mainDisk = hardware.disks[0] || 'No reportado';
-      systemExtra.unameAll = `${win.os?.Caption || 'Windows'} ${win.os?.Version || ''} (Build ${win.os?.BuildNumber || ''})`.trim();
-    }
   }
 
   return {
@@ -307,7 +274,7 @@ function isRealGameController(name, handlers, vid = '') {
 
 async function scanLinuxInputs() {
   if (process.platform !== 'linux') {
-    return { usb: [], adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers: [] };
+    return { usb: [], adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers: [], switchDetected: false };
   }
 
   const [lsusbRes, adbRes, btRes, inputRes] = await Promise.all([
@@ -330,6 +297,8 @@ async function scanLinuxInputs() {
       usb.push({ vid, pid, label, category, brand });
     });
   }
+
+  const switchDetected = usb.some((u) => u.vid === '057e');
 
   const adbDevices = [];
   if (adbRes.ok && adbRes.stdout) {
@@ -382,7 +351,7 @@ async function scanLinuxInputs() {
       .map((c) => ({ name: c.name, brand: c.brand, handlers: c.handlers, source: 'Linux Input' }))
   ];
 
-  return { usb, adbDevices, bluetoothDevices, controllers, consoleControllers };
+  return { usb, adbDevices, bluetoothDevices, controllers, consoleControllers, switchDetected };
 }
 
 async function scanLocalNetworkAndPorts() {
@@ -449,11 +418,13 @@ async function inspectAdbDevice() {
     sdkR,
     secPatchR,
     buildDispR,
-    kernelR,
+    kernelRelR,
+    kernelFullR,
     procVerR,
     memR,
     batR,
     dispR,
+    camProxyR,
     camSvcR,
     camDumpsysR,
     camPropR,
@@ -465,14 +436,16 @@ async function inspectAdbDevice() {
     runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.sdk`),
     runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.security_patch`),
     runCmd(`adb -s ${firstSerial} shell getprop ro.build.display.id`),
+    runCmd(`adb -s ${firstSerial} shell uname -r`),
     runCmd(`adb -s ${firstSerial} shell uname -a`),
     runCmd(`adb -s ${firstSerial} shell cat /proc/version`),
     runCmd(`adb -s ${firstSerial} shell cat /proc/meminfo | head -n 3`),
     runCmd(`adb -s ${firstSerial} shell dumpsys battery`),
     runCmd(`adb -s ${firstSerial} shell wm size`),
-    runCmd(`adb -s ${firstSerial} shell dumpsys camera.service 2>/dev/null | grep -iE "camera|facing|sensor|id|device" | head -n 14`),
-    runCmd(`adb -s ${firstSerial} shell dumpsys media.camera 2>/dev/null | grep -iE "camera id|facing|lens|sensor|characteristic|number of cameras" | head -n 16`),
-    runCmd(`adb -s ${firstSerial} shell getprop | grep -iE "camera|cam|sensor|miui.*cam|hyperos.*cam" | head -n 12`),
+    runCmd(`adb -s ${firstSerial} shell dumpsys media.camera.proxy 2>/dev/null | grep -iE "camera|facing|package|id|device" | head -n 14`),
+    runCmd(`adb -s ${firstSerial} shell dumpsys camera.service 2>/dev/null | grep -iE "camera|facing|sensor|id|device|size|mp|megapixel" | head -n 16`),
+    runCmd(`adb -s ${firstSerial} shell dumpsys media.camera 2>/dev/null | grep -iE "camera id|facing|lens|sensor|characteristic|number of cameras|size|fps" | head -n 18`),
+    runCmd(`adb -s ${firstSerial} shell getprop | grep -iE "camera|cam|sensor|miui.*cam|hyperos.*cam|qti.*cam|vendor.camera" | head -n 16`),
     runCmd(`adb -s ${firstSerial} shell grep -m1 -E "Hardware|model name|Processor" /proc/cpuinfo | cut -d: -f2`)
   ]);
 
@@ -495,6 +468,7 @@ async function inspectAdbDevice() {
   const voltage = voltRaw !== null ? (voltRaw > 100 ? `${(voltRaw / 1000).toFixed(2)} V` : `${voltRaw} V`) : 'No reportado';
 
   const camLines = [
+    ...(camProxyR.stdout || '').split('\n'),
     ...(camSvcR.stdout || '').split('\n'),
     ...(camDumpsysR.stdout || '').split('\n'),
     ...(camPropR.stdout || '').split('\n')
@@ -502,7 +476,8 @@ async function inspectAdbDevice() {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const uniqueCams = [...new Set(camLines)].slice(0, 12);
+  const uniqueCams = [...new Set(camLines)].slice(0, 14);
+  const kernelStr = kernelFullR.stdout || procVerR.stdout || kernelRelR.stdout || 'No reportado';
 
   return {
     connected: true,
@@ -512,9 +487,10 @@ async function inspectAdbDevice() {
     sdk: sdkR.stdout || 'No reportado',
     securityPatch: secPatchR.stdout || 'No reportado',
     buildId: buildDispR.stdout || 'No reportado',
-    kernel: kernelR.stdout || 'No reportado',
-    procVersion: procVerR.stdout || kernelR.stdout || 'No reportado',
-    unameAll: kernelR.stdout || 'No reportado',
+    kernel: kernelStr,
+    kernelRelease: kernelRelR.stdout || 'No reportado',
+    procVersion: procVerR.stdout || kernelStr,
+    unameAll: kernelFullR.stdout || kernelStr,
     cpu: { brand: (cpuInfoR.stdout || '').trim() || 'ARM SoC (Android)' },
     display: (dispR.stdout || '').replace(/Physical size:\s*/i, '').trim() || 'No reportado',
     memory: { usedGB, totalGB, usedPercent },
@@ -524,10 +500,11 @@ async function inspectAdbDevice() {
       tempC: tempMatch ? Number((Number(tempMatch[1]) / 10).toFixed(1)) : null,
       statusCode: statusMatch ? Number(statusMatch[1]) : null,
       voltage,
+      voltageMv: voltRaw,
       technology: techMatch ? techMatch[1].trim() : 'Li-ion / Li-po',
       healthCode: healthMatch ? Number(healthMatch[1]) : null
     },
-    cameras: uniqueCams.length > 0 ? uniqueCams : ['Cámara detectada en HAL Android']
+    cameras: uniqueCams.length > 0 ? uniqueCams : ['Cámara detectada en HAL Android (sin modelo/capacidad en dumpsys)']
   };
 }
 

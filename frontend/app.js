@@ -1878,3 +1878,34 @@ setInterval(pollAgentAndDevices, 3500);
     };
   }
 })();
+
+(function attachStrictSwitchAndAdbSync() {
+  if (typeof pollAgentAndDevices !== 'function') return;
+  const prevPoll = pollAgentAndDevices;
+
+  window.pollAgentAndDevices = async function () {
+    await prevPoll();
+    if (!state.agentOnline) {
+      if (state.devices?.switch) {
+        state.devices.switch = { connected: false, vid: null, pid: null, data: null };
+      }
+      if (typeof renderAll === 'function') renderAll();
+      return;
+    }
+
+    try {
+      const scanRes = await fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(2500) });
+      const scanJson = await scanRes.json();
+      if (scanJson?.ok) {
+        const swUsb = (scanJson.usb || []).find((u) => u.vid === '057e');
+        if (swUsb) {
+          state.devices.switch = { connected: true, vid: swUsb.vid, pid: swUsb.pid, data: swUsb };
+        } else {
+          state.devices.switch = { connected: false, vid: null, pid: null, data: null };
+        }
+      }
+    } catch (_) {}
+
+    if (typeof renderAll === 'function') renderAll();
+  };
+})();
