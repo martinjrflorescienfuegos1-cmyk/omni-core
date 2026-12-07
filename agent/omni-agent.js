@@ -5,9 +5,9 @@ const { exec } = require('child_process');
 const PORT = process.env.PORT || 3000;
 const HOST = '127.0.0.1';
 
-function runCmd(cmd, timeoutMs = 4500) {
+function runCmd(cmd, timeoutMs = 6000) {
   return new Promise((resolve) => {
-    exec(cmd, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 4 }, (err, stdout, stderr) => {
+    exec(cmd, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 6 }, (err, stdout, stderr) => {
       resolve({
         ok: !err,
         stdout: (stdout || '').trim(),
@@ -16,6 +16,11 @@ function runCmd(cmd, timeoutMs = 4500) {
       });
     });
   });
+}
+
+function runPs(psCommand, timeoutMs = 7000) {
+  const encoded = Buffer.from(psCommand, 'utf16le').toString('base64');
+  return runCmd(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, timeoutMs);
 }
 
 function sendJson(res, statusCode, payload) {
@@ -74,10 +79,11 @@ done
     return {
       hasBattery: false,
       percent: null,
-      voltage: 'No reportado',
+      voltage: 'Sin batería',
+      status: 'Sin batería detectada',
       isCharging: false,
       cycleCount: 0,
-      cycleNote: 'Ciclos reportados: 0'
+      cycleNote: 'Sin batería en este equipo'
     };
   }
   const capM = res.stdout.match(/CAP=(\d+)/);
@@ -162,7 +168,6 @@ async function readLinuxKernelDetails() {
     });
   }
 
-  // Elegir interfaz con IPv4 global (priorizando enp/eth/wl/br, y si no, la primera con IPv4)
   let iface = 'No reportado';
   let ipv4 = 'No reportado';
   let cidr = '';
@@ -199,7 +204,7 @@ async function readLinuxKernelDetails() {
     } else if (iface.startsWith('wl')) {
       speed = 'Wi-Fi activo';
     } else if (ipv4 !== 'No reportado') {
-      speed = 'Enlace activo (100/1000 Mbps)';
+      speed = 'Enlace activo';
     }
   }
 
@@ -216,11 +221,76 @@ async function readLinuxKernelDetails() {
     keyboardInterrupts,
     disks,
     partitions,
-    gpu: gpuR.stdout || 'Intel UHD Graphics (Integrada)',
+    gpu: gpuR.stdout || 'GPU Integrada',
     procVersion: procVerR.stdout || 'No reportado',
     unameAll: unameAR.stdout || 'No reportado',
     network: { iface, ipv4, mac, speed, subnet, cidr }
   };
+}
+
+async function readWindowsDetails() {
+  const psScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, LoadPercentage
+$osInfo = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Version, BuildNumber
+$gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name } | Where-Object { $_ })
+$disks = @(Get-CimInstance Win32_DiskDrive | ForEach-Object { "$($_.Model) ($([math]::Round($_.Size/1GB,1)) GB)" })
+$parts = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { "$($_.DeviceID) $([math]::Round(($_.Size-$_.FreeSpace)/1GB,1))GB/$([math]::Round($_.Size/1GB,1))GB" })
+$bats = @(Get-CimInstance Win32_Battery)
+$batObj = if ($bats.Count -gt 0) {
+  $b = $bats[0]
+  @{
+    hasBattery = $true
+    percent = $b.EstimatedChargeRemaining
+    voltage = if ($b.DesignVoltage) { "$([math]::Round($b.DesignVoltage/1000,2)) V" } else { "No reportado" }
+    status = "$($b.BatteryStatus)"
+    isCharging = ($b.BatteryStatus -eq 2)
+    cycleCount = 0
+    cycleNote = "Batería Windows detectada"
+  }
+} else {
+  @{
+    hasBattery = $false
+    percent = $null
+    voltage = "Sin batería"
+    status = "Sin batería (PC de escritorio / AC)"
+    isCharging = $false
+    cycleCount = 0
+    cycleNote = "Sin batería en este equipo Windows"
+  }
+}
+$netAdap = Get-CimInstance Win32_NetworkAdapterConfiguration | Where-Object { $_.IPEnabled -eq $true } | Select-Object -First 1
+$ip = if ($netAdap -and $netAdap.IPAddress) { ($netAdap.IPAddress | Where-Object { $_ -match '^\\d+\\.\\d+\\.\\d+\\.\\d+$' } | Select-Object -First 1) } else { "No reportado" }
+$mac = if ($netAdap -and $netAdap.MACAddress) { $netAdap.MACAddress.ToUpper() } else { "No reportada" }
+$iface = if ($netAdap -and $netAdap.Description) { $netAdap.Description } else { "No reportado" }
+$out = @{
+  cpuName = if ($cpu -and $cpu.Name) { $cpu.Name.Trim() } else { $null }
+  vendor = if ($cpu -and $cpu.Manufacturer) { $cpu.Manufacturer.Trim() } else { "Windows" }
+  cores = if ($cpu -and $cpu.NumberOfLogicalProcessors) { [int]$cpu.NumberOfLogicalProcessors } else { $null }
+  physicalCores = if ($cpu -and $cpu.NumberOfCores) { [int]$cpu.NumberOfCores } else { $null }
+  loadPercent = if ($cpu -and $null -ne $cpu.LoadPercentage) { [int]$cpu.LoadPercentage } else { $null }
+  osCaption = if ($osInfo -and $osInfo.Caption) { "$($osInfo.Caption) ($($osInfo.Version))" } else { "Windows" }
+  gpu = if ($gpus.Count -gt 0) { ($gpus -join " | ") } else { "No reportado" }
+  disks = $disks
+  partitions = $parts
+  battery = $batObj
+  network = @{
+    iface = $iface
+    ipv4 = if ($ip) { $ip } else { "No reportado" }
+    mac = $mac
+    speed = "Adaptador Windows"
+    subnet = if ($ip -match '^(\\d+\\.\\d+\\.\\d+)\\.') { "$($matches[1]).0/24" } else { "No reportado" }
+  }
+}
+$out | ConvertTo-Json -Compress -Depth 4
+`;
+  const res = await runPs(psScript, 8000);
+  if (!res.ok || !res.stdout) return null;
+  try {
+    return JSON.parse(res.stdout);
+  } catch (_) {
+    return null;
+  }
 }
 
 async function getPcSummary() {
@@ -232,16 +302,20 @@ async function getPcSummary() {
   const usedPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : null;
 
   const cpus = os.cpus() || [];
-  let brand = cpus[0]?.model || 'No reportado';
+  let brand = cpus[0]?.model || 'Procesador x86/ARM';
   let cores = cpus.length || null;
   let physicalCores = cores;
-  let vendor = 'Intel';
+  let vendor = process.platform === 'win32' ? 'Windows' : 'Intel';
   let tempC = null;
   let loadPercent = await getCpuLoadPercent();
-  let battery = { hasBattery: false, percent: null, voltage: 'No reportado', isCharging: false, cycleCount: 0, cycleNote: 'Ciclos reportados: 0' };
+  let battery = { hasBattery: false, percent: null, voltage: 'Sin batería', isCharging: false, cycleCount: 0, cycleNote: 'Sin batería' };
   let network = { iface: 'No reportado', ipv4: 'No reportado', mac: 'No reportada', speed: 'No reportada', subnet: 'No reportado' };
-  let hardware = { gpu: 'No reportado', mainDisk: 'No reportado', partitions: [], thermalZones: [], keyboardInterrupts: 0 };
-  let systemExtra = { procVersion: os.release(), unameAll: `${process.platform} ${os.release()} ${os.arch}` };
+  let hardware = { gpu: 'No reportado', mainDisk: 'No reportado', disks: [], partitions: [], thermalZones: [], keyboardInterrupts: 0 };
+  let systemExtra = {
+    distro: process.platform === 'win32' ? 'Windows' : 'Linux / Arch',
+    procVersion: os.release(),
+    unameAll: `${process.platform} ${os.release()} ${os.arch}`
+  };
 
   if (process.platform === 'linux') {
     const [bat, lx] = await Promise.all([readLinuxBattery(), readLinuxKernelDetails()]);
@@ -251,7 +325,7 @@ async function getPcSummary() {
     if (lx.physicalCores) physicalCores = lx.physicalCores;
     if (lx.tempC !== null) tempC = lx.tempC;
     network = lx.network;
-    systemExtra = { procVersion: lx.procVersion, unameAll: lx.unameAll };
+    systemExtra = { distro: 'Linux / Arch', procVersion: lx.procVersion, unameAll: lx.unameAll };
     hardware = {
       gpu: lx.gpu,
       mainDisk: lx.disks[0] || 'No reportado',
@@ -260,6 +334,30 @@ async function getPcSummary() {
       thermalZones: lx.thermalZones,
       keyboardInterrupts: lx.keyboardInterrupts
     };
+  } else if (process.platform === 'win32') {
+    const win = await readWindowsDetails();
+    if (win) {
+      if (win.cpuName) brand = win.cpuName;
+      if (win.vendor) vendor = win.vendor;
+      if (win.cores) cores = win.cores;
+      if (win.physicalCores) physicalCores = win.physicalCores;
+      if (typeof win.loadPercent === 'number') loadPercent = win.loadPercent;
+      if (win.battery) battery = win.battery;
+      if (win.network) network = win.network;
+      systemExtra = {
+        distro: win.osCaption || 'Windows',
+        procVersion: `Windows NT ${os.release()}`,
+        unameAll: `${win.osCaption || 'Windows'} (${os.arch})`
+      };
+      hardware = {
+        gpu: win.gpu || 'No reportado',
+        mainDisk: (win.disks && win.disks[0]) || 'No reportado',
+        disks: win.disks || [],
+        partitions: win.partitions || [],
+        thermalZones: [],
+        keyboardInterrupts: 0
+      };
+    }
   }
 
   return {
@@ -272,7 +370,7 @@ async function getPcSummary() {
     network,
     hardware,
     os: {
-      distro: process.platform === 'linux' ? 'Linux / Arch' : process.platform,
+      distro: systemExtra.distro,
       release: os.release(),
       kernel: os.release(),
       procVersion: systemExtra.procVersion,
@@ -313,6 +411,37 @@ function isRealGameController(name, handlers, vid = '') {
 }
 
 async function scanLinuxInputs() {
+  if (process.platform === 'win32') {
+    const psUsb = await runPs(`
+$ErrorActionPreference = 'SilentlyContinue'
+$devs = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.DeviceID -match 'VID_[0-9A-F]{4}' -and $_.Name })
+$list = @()
+foreach ($d in $devs) {
+  if ($d.DeviceID -match 'VID_([0-9A-F]{4}).*PID_([0-9A-F]{4})') {
+    $list += @{ vid = $matches[1].ToLower(); pid = $matches[2].ToLower(); label = $d.Name }
+  }
+}
+$list | ConvertTo-Json -Compress
+`, 6000);
+    const usb = [];
+    if (psUsb.ok && psUsb.stdout) {
+      try {
+        const parsed = JSON.parse(psUsb.stdout);
+        const arr = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+        arr.forEach((u) => {
+          const brand = classifyControllerBrand(u.label, u.vid, u.pid);
+          const category = u.vid === '057e' ? 'switch' : (brand === 'Xbox' || brand === 'PlayStation' ? 'console-controller' : 'usb');
+          usb.push({ vid: u.vid, pid: u.pid, label: u.label, category, brand });
+        });
+      } catch (_) {}
+    }
+    const switchDetected = usb.some((u) => u.vid === '057e');
+    const consoleControllers = usb
+      .filter((u) => u.brand === 'Xbox' || u.brand === 'PlayStation' || u.category === 'console-controller')
+      .map((u) => ({ name: u.label, brand: u.brand, vid: u.vid, pid: u.pid, source: 'USB Windows' }));
+    return { usb, adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers, switchDetected };
+  }
+
   if (process.platform !== 'linux') {
     return { usb: [], adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers: [], switchDetected: false };
   }
@@ -395,9 +524,9 @@ async function scanLinuxInputs() {
 }
 
 async function scanLocalNetworkAndPorts() {
-  const lx = await readLinuxKernelDetails();
-  const net = lx.network || {};
-  const arpRes = await runCmd('ip neigh show || arp -an');
+  const pc = await getPcSummary();
+  const net = pc.network || {};
+  const arpRes = await runCmd(process.platform === 'win32' ? 'arp -a' : 'ip neigh show || arp -an');
   const hosts = [];
   const seen = new Set();
 
@@ -408,24 +537,16 @@ async function scanLocalNetworkAndPorts() {
       const ip = ipMatch[1];
       if (seen.has(ip)) return;
       seen.add(ip);
-      const macMatch = line.match(/([0-9a-f]{2}(?::[0-9a-f]{2}){5})/i);
-      const stateMatch = line.match(/\b(REACHABLE|STALE|DELAY|PROBE|PERMANENT)\b/i);
+      const macMatch = line.match(/([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})/i);
       hosts.push({
         ip,
-        mac: macMatch ? macMatch[1].toUpperCase() : 'No reportada',
-        hostname: stateMatch ? stateMatch[1] : 'Host local',
+        mac: macMatch ? macMatch[1].toUpperCase().replace(/-/g, ':') : 'No reportada',
+        hostname: 'Host local',
         roleLabel: ip === net.ipv4 ? 'Esta PC' : 'Equipo en LAN',
         openPorts: [],
         canAdbConnect: true
       });
     });
-  }
-
-  const portsRes = await runCmd('ss -tuln 2>/dev/null | awk "NR>1 {print \\$5}" | head -n 25');
-  const localPorts = portsRes.ok && portsRes.stdout ? portsRes.stdout.split('\n').filter(Boolean) : [];
-  if (hosts.length > 0 && localPorts.length > 0) {
-    const selfHost = hosts.find((h) => h.ip === net.ipv4) || hosts[0];
-    selfHost.openPorts = localPorts.slice(0, 8);
   }
 
   return {

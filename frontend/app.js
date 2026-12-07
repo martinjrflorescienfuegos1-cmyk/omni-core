@@ -2313,3 +2313,63 @@ server.listen(PORT, HOST, () => {
     replaceNoReportedCells(state?.devices?.pc?.data);
   }, 1200);
 })();
+
+(function attachSwitchUsbVsBtAndCrossPlatformComponents() {
+  function syncSwitchBadgeAndComponents() {
+    const usbArr = Array.isArray(state?.usb) ? state.usb : [];
+    const switchUsbConnected = usbArr.some((u) => String(u.vid || '').toLowerCase() === '057e') || Boolean(state?.devices?.switch?.connected);
+
+    if (state?.devices?.switch) {
+      state.devices.switch.connected = switchUsbConnected;
+    }
+
+    document.querySelectorAll('.badge, span').forEach((el) => {
+      const t = (el.textContent || '').trim();
+      if (t === 'Detectado' && el.closest('#tabView') && !switchUsbConnected) {
+        const heading = document.querySelector('#tabView h1, #tabView h2');
+        if (heading && /nintendo switch/i.test(heading.textContent || '')) {
+          el.textContent = 'Sin Switch USB';
+        }
+      }
+    });
+
+    const pcData = state?.devices?.pc?.data;
+    if (pcData) {
+      const cpu = pcData.cpu || {};
+      const hw = pcData.hardware || {};
+      const bat = pcData.battery || {};
+      const sys = pcData.os || {};
+
+      const rows = [
+        { k: 'Fabricante / CPU', v: `${cpu.vendor || ''} - ${cpu.brand || 'Procesador'}`.replace(/^- /, '') },
+        { k: 'Núcleos lógicos / físicos', v: `${cpu.cores || 1} / ${cpu.physicalCores || cpu.cores || 1}` },
+        { k: 'Batería / Ciclos', v: bat.hasBattery ? `${bat.percent ?? '?'}% (${bat.voltage || ''}) - ${bat.cycleNote || ''}` : (bat.voltage || 'Sin batería') },
+        { k: 'GPU', v: hw.gpu || 'No reportado' },
+        { k: 'Disco principal', v: hw.mainDisk || 'No reportado' },
+        { k: 'Distribución y Versión', v: sys.distro || 'No reportado' }
+      ];
+
+      document.querySelectorAll('.kv-row, tr').forEach((row) => {
+        const txt = row.textContent || '';
+        const match = rows.find((r) => txt.includes(r.k));
+        if (!match) return;
+        const valEl = row.querySelector('.kv-val, td:last-child');
+        if (!valEl) return;
+        const cur = (valEl.textContent || '').trim();
+        if (!cur || /^no reportad[oa]/i.test(cur) || cur.includes('No reportado')) {
+          valEl.textContent = match.v;
+        }
+      });
+    }
+  }
+
+  if (typeof renderAll === 'function') {
+    const prev = renderAll;
+    window.renderAll = function () {
+      prev();
+      syncSwitchBadgeAndComponents();
+    };
+  }
+
+  setInterval(syncSwitchBadgeAndComponents, 1000);
+})();
