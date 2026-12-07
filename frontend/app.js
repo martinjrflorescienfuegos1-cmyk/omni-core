@@ -191,35 +191,51 @@ function openQuickGuideModal() {
     modal.id = 'agentQuickGuideModal';
     modal.className = 'modal-backdrop';
     modal.innerHTML = `
-      <div class="modal-card" style="max-width:760px;width:94%;">
+      <div class="modal-card" style="max-width:820px;width:95%;max-height:88vh;overflow-y:auto;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <h3>Guía Rápida — Descargar y Ejecutar Agente Local</h3>
+          <h3>Guía Paso a Paso — Descargar y Ejecutar Agente Local</h3>
           <button class="btn btn-ghost btn-sm" id="closeQuickGuideBtn">Cerrar</button>
         </div>
-        <p class="subtitle" style="margin-bottom:10px;">
-          El agente corre en tu propia computadora (<strong>http://127.0.0.1:3000</strong>) para leer hardware, USB, ADB, red y controles.
+        <p class="subtitle" style="margin-bottom:12px;">
+          <strong>omni-agent.js</strong> es un archivo de texto con código JavaScript para Node.js. No se ejecuta haciendo doble clic: se abre desde una terminal apuntando al archivo.
         </p>
+
         <div class="card" style="padding:12px;margin-bottom:10px;">
-          <div class="card-title">1. Linux (Arch, Ubuntu, Debian, Mint, Fedora)</div>
-          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;"># 1) Instalar Node.js si no lo tienes:
-# Arch: sudo pacman -S nodejs
-# Ubuntu/Debian/Mint: sudo apt install -y nodejs
-# Fedora: sudo dnf install -y nodejs
-
-# 2) Ejecutar el agente descargado:
-node ~/Descargas/omni-agent.js</pre>
+          <div class="card-title">1. Linux basado en Ubuntu / Debian (Ubuntu, Linux Mint, Pop!_OS, Zorin)</div>
+          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;">Paso 1: Haz clic en "Descargar Agente" para guardar omni-agent.js en tu carpeta de Descargas.
+Paso 2: Abre una terminal y actualiza/instala Node.js:
+  sudo apt update && sudo apt install -y nodejs
+Paso 3: Entra a tu carpeta de Descargas y ejecuta el agente:
+  cd ~/Descargas && node omni-agent.js
+Paso 4: Deja esa ventana de terminal abierta (escucha en http://127.0.0.1:3000) y regresa a esta página.</pre>
         </div>
+
+        <div class="card" style="padding:12px;margin-bottom:10px;">
+          <div class="card-title">2. Linux basado en Arch (Arch Linux, EndeavourOS, Manjaro, Garuda)</div>
+          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;">Paso 1: Haz clic en "Descargar Agente" para guardar omni-agent.js en tu carpeta de Descargas.
+Paso 2: Abre una terminal e instala Node.js:
+  sudo pacman -S --needed nodejs
+Paso 3: Entra a tu carpeta de Descargas y arranca el agente:
+  cd ~/Descargas && node omni-agent.js
+Paso 4: Mantén la terminal abierta mientras usas el panel web.</pre>
+        </div>
+
         <div class="card" style="padding:12px;margin-bottom:12px;">
-          <div class="card-title">2. Windows (PowerShell)</div>
-          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;"># 1) Instalar Node.js LTS desde nodejs.org o con:
-winget install OpenJS.NodeJS.LTS
-
-# 2) Abrir PowerShell en la carpeta de Descargas y ejecutar:
-node .\\omni-agent.js</pre>
+          <div class="card-title">3. Windows (10 / 11)</div>
+          <pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;">Paso 1: Descarga omni-agent.js desde el botón "Descargar Agente". Al ser un archivo .js, si lo abres directo con doble clic Windows suele mostrarlo en el Bloc de notas o preguntar con qué abrirlo: eso es normal, ciérralo o úsalo solo para revisarlo.
+Paso 2: Instala Node.js LTS si aún no lo tienes:
+  Abre PowerShell y corre: winget install OpenJS.NodeJS.LTS
+  (Si ya lo tenías abierto, cierra PowerShell y abre una ventana nueva para que reconozca el comando node).
+Paso 3: En PowerShell, ve a tu carpeta de Descargas y ejecuta el archivo directamente:
+  cd $HOME\\Downloads
+  node .\\omni-agent.js
+Paso 4: No cierres esa ventana mientras uses la web; si el puerto 3000 está ocupado, ciérralo o usa otro puerto con:
+  $env:PORT=3001; node .\\omni-agent.js</pre>
         </div>
+
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-          <button class="btn btn-primary btn-sm" id="modalDownloadAgentBtn">Descargar omni-agent.js</button>
-          <a class="btn btn-ghost btn-sm" href="${AGENT_RAW_URL}" target="_blank" rel="noopener">Ver en GitHub</a>
+          <button class="btn btn-primary btn-sm" id="modalDownloadAgentBtn">Descargar Agente</button>
+          <a class="btn btn-ghost btn-sm" href="${AGENT_RAW_URL}" target="_blank" rel="noopener">Ver código en GitHub</a>
         </div>
       </div>
     `;
@@ -246,119 +262,13 @@ function injectAgentActionButtons() {
   document.getElementById('howToRunAgentBtn').onclick = openQuickGuideModal;
 }
 
-const LEFT_SLOTS = [
-  'btn-l',
-  'btn-zl',
-  'btn-minus',
-  'btn-l3',
-  'btn-up',
-  'btn-down',
-  'btn-left',
-  'btn-right',
-  'btn-cap',
-  'btn-sl-l',
-  'btn-sr-l'
-];
-
-const RIGHT_SLOTS = [
-  'btn-b',
-  'btn-a',
-  'btn-y',
-  'btn-x',
-  'btn-r',
-  'btn-zr',
-  'btn-plus',
-  'btn-r3',
-  'btn-home',
-  'btn-sl-r',
-  'btn-sr-r'
-];
-
-const ALL_SLOTS = [...LEFT_SLOTS, ...RIGHT_SLOTS];
-
-const BASE_MAPS = {
-  nintendo_standard: {
-    0: 'btn-b',
-    1: 'btn-a',
-    2: 'btn-y',
-    3: 'btn-x',
-    4: 'btn-l',
-    5: 'btn-r',
-    6: 'btn-zl',
-    7: 'btn-zr',
-    8: 'btn-minus',
-    9: 'btn-plus',
-    10: 'btn-l3',
-    11: 'btn-r3',
-    12: 'btn-up',
-    13: 'btn-down',
-    14: 'btn-left',
-    15: 'btn-right',
-    16: 'btn-home',
-    17: 'btn-cap'
-  },
-  linux_bt_alt: {
-    0: 'btn-a',
-    1: 'btn-b',
-    2: 'btn-x',
-    3: 'btn-y',
-    4: 'btn-sl-l',
-    5: 'btn-sr-l',
-    6: 'btn-minus',
-    7: 'btn-plus',
-    8: 'btn-cap',
-    9: 'btn-home',
-    10: 'btn-l3',
-    11: 'btn-r3',
-    12: 'btn-l',
-    13: 'btn-zl',
-    14: 'btn-up',
-    15: 'btn-down',
-    16: 'btn-left',
-    17: 'btn-right'
-  }
-};
-
-function loadSavedLogic() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
-  } catch (_) {
-    return null;
-  }
-}
-
-const saved = loadSavedLogic();
-
 const state = {
   agentOnline: false,
   agentInfo: null,
   device: 'pc',
   tab: 'panel',
-  knownIds: new Set(),
-  pendingPrompt: null,
-  vibrateResult: null,
-  stressResult: null,
-  pcAudit: null,
   controllers: [],
   bluetoothDevices: [],
-  btTestResult: null,
-  networkScan: null,
-  switchCheckNote: null,
-  gamepadAnimId: null,
-  mappingProfile: saved?.mappingProfile || 'nintendo_standard',
-  leftMap: saved?.leftMap ? { ...saved.leftMap } : { ...BASE_MAPS.nintendo_standard },
-  rightMap: saved?.rightMap ? { ...saved.rightMap } : { ...BASE_MAPS.nintendo_standard },
-  selectedLeftPadIndex: saved?.selectedLeftPadIndex ?? 'auto',
-  selectedRightPadIndex: saved?.selectedRightPadIndex ?? 'auto',
-  leftAxisIdx: saved?.leftAxisIdx || { x: 0, y: 1, invertY: false },
-  rightAxisIdx: saved?.rightAxisIdx || { x: 2, y: 3, invertY: false },
-  learningTarget: null,
-  carbonStats: {
-    L: { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 },
-    R: { maxRadius: 0, restDrift: 0, jitterCount: 0, prevX: 0, prevY: 0 }
-  },
   devices: {
     pc: { connected: false, data: null },
     android: { connected: false, serial: null, data: null },
@@ -367,23 +277,6 @@ const state = {
     ios: { connected: false, phase: 'Fase 2', data: null }
   }
 };
-
-function saveJoyconLogic() {
-  try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        mappingProfile: state.mappingProfile,
-        leftMap: state.leftMap,
-        rightMap: state.rightMap,
-        selectedLeftPadIndex: state.selectedLeftPadIndex,
-        selectedRightPadIndex: state.selectedRightPadIndex,
-        leftAxisIdx: state.leftAxisIdx,
-        rightAxisIdx: state.rightAxisIdx
-      })
-    );
-  } catch (_) {}
-}
 
 function valOrMissing(v, suffix = '') {
   if (v === null || v === undefined || v === '') return 'No reportado';
@@ -399,72 +292,6 @@ function getSvgArt(type) {
     ios: `<svg width="68" height="52" viewBox="0 0 68 52" fill="none"><rect x="21" y="5" width="26" height="42" rx="6" stroke="#94a3b8" stroke-width="2.5" stroke-dasharray="4 3"/></svg>`
   };
   return map[type] || map.pc;
-}
-
-function playStereoSpeakerTest(channel = 'both') {
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return;
-  const ctx = new AudioCtx();
-  const osc = ctx.createOscillator();
-  const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-  const gain = ctx.createGain();
-
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(channel === 'left' ? 440 : channel === 'right' ? 587.33 : 523.25, ctx.currentTime);
-  gain.gain.setValueAtTime(0.18, ctx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.9);
-
-  if (panner) {
-    panner.pan.setValueAtTime(channel === 'left' ? -1 : channel === 'right' ? 1 : 0, ctx.currentTime);
-    osc.connect(panner);
-    panner.connect(gain);
-  } else {
-    osc.connect(gain);
-  }
-  gain.connect(ctx.destination);
-  osc.start();
-  osc.stop(ctx.currentTime + 0.92);
-}
-
-function openScreenTestOverlay() {
-  let overlay = document.getElementById('screenTestOverlay');
-  if (!overlay) {
-    overlay = document.createElement('div');
-    overlay.id = 'screenTestOverlay';
-    overlay.style.cssText =
-      'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;font-family:sans-serif;';
-    document.body.appendChild(overlay);
-  }
-  const colors = [
-    { bg: '#ef4444', fg: '#fff', name: 'ROJO PURO' },
-    { bg: '#22c55e', fg: '#000', name: 'VERDE PURO' },
-    { bg: '#3b82f6', fg: '#fff', name: 'AZUL PURO' },
-    { bg: '#ffffff', fg: '#000', name: 'BLANCO PURO' },
-    { bg: '#000000', fg: '#fff', name: 'NEGRO PURO' }
-  ];
-  let idx = 0;
-  const paint = () => {
-    const c = colors[idx];
-    overlay.style.background = c.bg;
-    overlay.style.color = c.fg;
-    overlay.innerHTML = `<div style="padding:12px 20px;border-radius:10px;background:rgba(0,0,0,0.5);color:#fff;text-align:center;">
-      <strong>${c.name}</strong><br/><small>Clic para cambiar (${idx + 1}/${colors.length}) • ESC para salir</small>
-    </div>`;
-  };
-  paint();
-  overlay.style.display = 'flex';
-  overlay.onclick = () => {
-    idx++;
-    if (idx >= colors.length) overlay.style.display = 'none';
-    else paint();
-  };
-  const escHandler = (e) => {
-    if (e.key === 'Escape') {
-      overlay.style.display = 'none';
-      window.removeEventListener('keydown', escHandler);
-    }
-  };
-  window.addEventListener('keydown', escHandler);
 }
 
 function renderConnectBar() {
