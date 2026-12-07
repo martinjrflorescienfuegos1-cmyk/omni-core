@@ -1744,3 +1744,99 @@ setInterval(pollAgentAndDevices, 3500);
     if (typeof renderAll === 'function') renderAll();
   };
 })();
+
+(function attachConsoleControllerAndTabsSync() {
+  function renderConsoleControllerBanner() {
+    const host = document.getElementById('tabView') || document.querySelector('.main-content');
+    if (!host) return;
+    let panel = document.getElementById('xboxPlaystationAutoCard');
+    const list = Array.isArray(state?.consoleControllers) ? state.consoleControllers : [];
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'xboxPlaystationAutoCard';
+      panel.className = 'card';
+      panel.style.marginTop = '12px';
+      host.appendChild(panel);
+    }
+    if (list.length === 0) {
+      panel.innerHTML = `<div class="card-title">Detección Automática — Mandos Xbox / PlayStation</div><p class="subtitle">Sin mandos Xbox o PlayStation conectados en este momento.</p>`;
+      return;
+    }
+    panel.innerHTML = `
+      <div class="card-title">Detección Automática — Mandos Xbox / PlayStation (${list.length})</div>
+      <div class="kv-list">
+        ${list.map((c) => `
+          <div class="kv-row">
+            <span class="kv-key">Plataforma: <strong>${c.brand}</strong></span>
+            <span class="kv-val">${c.name} (${c.source})</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  if (typeof pollAgentAndDevices === 'function') {
+    const prevPoll = pollAgentAndDevices;
+    window.pollAgentAndDevices = async function () {
+      await prevPoll();
+      if (!state.agentOnline) {
+        state.consoleControllers = [];
+        if (state.devices?.android) state.devices.android.connected = false;
+        if (state.devices?.switch) state.devices.switch.connected = false;
+        renderConsoleControllerBanner();
+        return;
+      }
+
+      try {
+        const [scanRes, netRes] = await Promise.all([
+          fetch(`${AGENT_URL}/api/scan`, { signal: AbortSignal.timeout(2500) }),
+          fetch(`${AGENT_URL}/api/network/scan`, { signal: AbortSignal.timeout(3000) })
+        ]);
+        const scanJson = await scanRes.json();
+        const netJson = await netRes.json();
+
+        if (scanJson?.ok) {
+          state.controllers = Array.isArray(scanJson.controllers) ? scanJson.controllers : [];
+          state.bluetoothDevices = Array.isArray(scanJson.bluetoothDevices) ? scanJson.bluetoothDevices : [];
+          state.consoleControllers = Array.isArray(scanJson.consoleControllers) ? scanJson.consoleControllers : [];
+          const swUsb = (scanJson.usb || []).find((u) => u.vid === '057e');
+          state.devices.switch = swUsb
+            ? { connected: true, vid: swUsb.vid, pid: swUsb.pid, data: swUsb }
+            : { connected: false, vid: null, pid: null, data: null };
+
+          if (Array.isArray(scanJson.adbDevices) && scanJson.adbDevices.length > 0) {
+            const adbRes = await fetch(`${AGENT_URL}/api/adb/inspect`, { signal: AbortSignal.timeout(3500) });
+            const adbJson = await adbRes.json();
+            if (adbJson?.ok && adbJson.device?.connected) {
+              state.devices.android = { connected: true, serial: adbJson.device.serial, data: adbJson.device };
+            }
+          } else if (state.devices?.android) {
+            state.devices.android.connected = false;
+          }
+        }
+
+        if (netJson?.ok && state.devices?.pc?.data) {
+          state.networkScan = netJson;
+          state.devices.pc.data.network = {
+            iface: netJson.iface,
+            ipv4: netJson.localIp,
+            mac: netJson.mac,
+            speed: netJson.speed,
+            subnet: netJson.subnet
+          };
+        }
+      } catch (_) {}
+
+      if (typeof renderAll === 'function') renderAll();
+      renderConsoleControllerBanner();
+    };
+  }
+
+  if (typeof renderAll === 'function') {
+    const prevRenderAll = renderAll;
+    window.renderAll = function () {
+      prevRenderAll();
+      renderConsoleControllerBanner();
+    };
+  }
+})();
