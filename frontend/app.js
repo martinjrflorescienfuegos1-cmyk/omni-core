@@ -2682,3 +2682,47 @@ server.listen(PORT, HOST, () => {
 
   setInterval(bindEnhancedAgentUpdateBox, 1000);
 })();
+
+(function attachReinstallAndAutoUpdateExplanation() {
+  const AGENT_RAW_URL = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+
+  function injectReinstallAndExplanationBlock() {
+    const box = document.getElementById('omniOutdatedAgentBanner');
+    if (!box || box.dataset.reinstallExplained === '1') return;
+    box.dataset.reinstallExplained = '1';
+
+    const extra = document.createElement('div');
+    extra.id = 'omniReinstallExplanationBox';
+    extra.style.cssText = [
+      'margin-top:10px',
+      'padding:10px 12px',
+      'border-radius:10px',
+      'background:#020617',
+      'border:1px solid rgba(148,163,184,0.28)',
+      'font-size:12px',
+      'line-height:1.45',
+      'color:#e2e8f0'
+    ].join(';');
+
+    extra.innerHTML = `
+      <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">Si ya tienes este programa, reinstala el nuevo:</div>
+      <div>• <strong>¿Se actualiza automáticamente? NO.</strong> Ni en tu PC ni en la de otra persona el agente se sobrescribe solo: el navegador y el servidor no pueden reemplazar archivos locales ni reiniciar procesos por sí solos.</div>
+      <div>• <strong>¿También tienes que actualizar tu archivo local? SÍ.</strong> Si tú subiste cambios a <code>omni-agent.js</code>, también debes actualizar tu copia local y reiniciar el agente.</div>
+      <div>• <strong>Cómo reinstalarlo:</strong> Descarga el nuevo <code>omni-agent.js</code>, cierra el agente anterior (<code>Ctrl + C</code> o cierra su ventana) y ejecútalo en una <strong>ventana aparte</strong>.</div>
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="omniReinstallNowBtn" style="background:#f59e0b;color:#111827;font-weight:700;border:none;border-radius:7px;padding:6px 10px;cursor:pointer;">Reinstalar / Descargar nuevo omni-agent.js</button>
+        <a href="${AGENT_RAW_URL}" target="_blank" rel="noopener" style="color:#7dd3fc;font-size:12px;align-self:center;">Ver código fuente en GitHub</a>
+      </div>
+    `;
+
+    box.appendChild(extra);
+
+    const reinstallBtn = document.getElementById('omniReinstallNowBtn');
+    const origDlBtn = document.getElementById('omniDlNewAgentBtn');
+    if (reinstallBtn && origDlBtn) {
+      reinstallBtn.onclick = () => origDlBtn.click();
+    }
+  }
+
+  setInterval(injectReinstallAndExplanationBlock, 1000);
+})();
