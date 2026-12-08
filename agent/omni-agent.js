@@ -1,8 +1,9 @@
 const http = require('http');
 const os = require('os');
+const net = require('net');
 const { exec } = require('child_process');
 
-const AGENT_VERSION = '2.4.0';
+const AGENT_VERSION = '2.5.0';
 const PORT = process.env.PORT || 3000;
 const HOST = '127.0.0.1';
 
@@ -340,8 +341,7 @@ async function getPcSummary() {
   let physicalCores = cores;
   let vendor = process.platform === 'win32' ? 'Windows' : 'Intel';
   let tempC = null;
-  const sampledLoad = await getCpuLoadPercent();
-  let loadPercent = sampledLoad;
+  const loadPercent = await getCpuLoadPercent();
 
   let battery = { hasBattery: false, percent: null, voltage: 'Sin batería', isCharging: false, cycleCount: 0, cycleNote: 'Sin batería' };
   let network = { iface: 'No reportado', ipv4: 'No reportado', mac: 'No reportada', speed: 'No reportada', subnet: 'No reportado' };
@@ -589,39 +589,107 @@ $list | ConvertTo-Json -Compress
   return { agentVersion: AGENT_VERSION, usb, adbDevices, bluetoothDevices, controllers, consoleControllers, switchDetected };
 }
 
+function parseValidPorts(rawTokens = []) {
+  const ports = new Set();
+  rawTokens.forEach((tok) => {
+    const str = String(tok || '').trim();
+    const m = str.match(/:(\d{1,5})$/);
+    if (!m) return;
+    const p = Number(m[1]);
+    if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+      ports.add(p);
+    }
+  });
+  return Array.from(ports).sort((a, b) => a - b);
+}
+
+function probeTcpPort(ip, port, timeoutMs = 250) {
+  return new Promise((resolve) => {
+    const sock = new net.Socket();
+    let done = false;
+    const finish = (open) => {
+      if (done) return;
+      done = true;
+      try { sock.destroy(); } catch (_) {}
+      resolve(open ? port : null);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+    sock.connect(port, ip);
+  });
+}
+
 async function scanLocalNetworkAndPorts() {
   const pc = await getPcSummary();
-  const net = pc.network || {};
+  const netInfo = pc.network || {};
   const arpRes = await runCmd(process.platform === 'win32' ? 'arp -a' : 'ip neigh show || arp -an');
   const hosts = [];
   const seen = new Set();
 
   if (arpRes.ok && arpRes.stdout) {
     arpRes.stdout.split('\n').forEach((line) => {
-      const ipMatch = line.match(/(\d+\.\d+\.\d+\.\d+)/);
+      const ipMatch = line.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
       if (!ipMatch) return;
       const ip = ipMatch[1];
+      const octets = ip.split('.').map(Number);
+      if (octets.some((o) => o < 0 || o > 255)) return;
       if (seen.has(ip)) return;
       seen.add(ip);
       const macMatch = line.match(/([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})/i);
+      const stateMatch = line.match(/\b(REACHABLE|STALE|DELAY|PROBE|PERMANENT)\b/i);
       hosts.push({
         ip,
         mac: macMatch ? macMatch[1].toUpperCase().replace(/-/g, ':') : 'No reportada',
-        hostname: 'Host local',
-        roleLabel: ip === net.ipv4 ? 'Esta PC' : 'Equipo en LAN',
+        hostname: stateMatch ? stateMatch[1] : 'Host local',
+        roleLabel: ip === netInfo.ipv4 ? 'Esta PC' : 'Equipo en LAN',
         openPorts: [],
         canAdbConnect: true
       });
     });
   }
 
+  if (netInfo.ipv4 && netInfo.ipv4 !== 'No reportado' && !seen.has(netInfo.ipv4)) {
+    hosts.unshift({
+      ip: netInfo.ipv4,
+      mac: netInfo.mac || 'No reportada',
+      hostname: os.hostname(),
+      roleLabel: 'Esta PC',
+      openPorts: [],
+      canAdbConnect: true
+    });
+  }
+
+  const ssRes = await runCmd(process.platform === 'win32' ? 'netstat -ano -p TCP' : 'ss -tlnH 2>/dev/null');
+  const tokens = [];
+  if (ssRes.ok && ssRes.stdout) {
+    ssRes.stdout.split('\n').forEach((line) => {
+      line.trim().split(/\s+/).forEach((part) => {
+        if (/:\d{1,5}$/.test(part)) tokens.push(part);
+      });
+    });
+  }
+  const listeningPorts = parseValidPorts(tokens);
+
+  const commonPorts = [22, 80, 443, 3000, 5555, 8080];
+  for (const h of hosts.slice(0, 8)) {
+    if (h.roleLabel === 'Esta PC' && listeningPorts.length > 0) {
+      h.openPorts = listeningPorts.slice(0, 12);
+    } else {
+      const checked = await Promise.all(commonPorts.map((p) => probeTcpPort(h.ip, p, 220)));
+      h.openPorts = checked.filter((p) => typeof p === 'number');
+    }
+  }
+
   return {
     ok: true,
-    iface: net.iface || 'No reportado',
-    mac: net.mac || 'No reportada',
-    speed: net.speed || 'No reportada',
-    localIp: net.ipv4 || 'No reportado',
-    subnet: net.subnet || 'No reportado',
+    agentVersion: AGENT_VERSION,
+    iface: netInfo.iface || 'No reportado',
+    mac: netInfo.mac || 'No reportada',
+    speed: netInfo.speed || 'No reportada',
+    localIp: netInfo.ipv4 || 'No reportado',
+    subnet: netInfo.subnet || 'No reportado',
     hosts
   };
 }
@@ -758,8 +826,8 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, ...scanned });
   }
   if (urlPath === '/api/network/scan') {
-    const net = await scanLocalNetworkAndPorts();
-    return sendJson(res, 200, net);
+    const netData = await scanLocalNetworkAndPorts();
+    return sendJson(res, 200, netData);
   }
   if (urlPath === '/api/adb/inspect') {
     const device = await inspectAdbDevice();

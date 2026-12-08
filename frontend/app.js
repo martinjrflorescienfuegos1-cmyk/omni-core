@@ -2826,3 +2826,90 @@ cd ~/Descargas && node omni-agent.js</pre>
   setInterval(rewireAllDownloadAndUpdateButtons, 900);
   rewireAllDownloadAndUpdateButtons();
 })();
+
+(function attachAgentVersionComparatorAndCleanNetworkPorts() {
+  const LATEST_AGENT_VERSION = '2.5.0';
+  let liveAgentVersion = null;
+
+  function cmpVer(a, b) {
+    const pa = String(a || '0.0.0').split('.').map((x) => parseInt(x, 10) || 0);
+    const pb = String(b || '0.0.0').split('.').map((x) => parseInt(x, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+      if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    }
+    return 0;
+  }
+
+  function renderVersionStatusBadge() {
+    const sidebar = document.querySelector('.sidebar') || document.querySelector('aside') || document.body;
+    if (!sidebar) return;
+
+    let card = document.getElementById('omniAgentVersionComparatorCard');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'omniAgentVersionComparatorCard';
+      card.style.cssText = 'margin:10px;padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid #334155;font-size:12px;color:#e2e8f0;';
+      sidebar.appendChild(card);
+    }
+
+    if (!state?.agentOnline) {
+      card.innerHTML = `
+        <div style="font-weight:700;color:#94a3b8;">Versión del Agente</div>
+        <div style="margin-top:4px;">Agente sin conexión</div>
+        <div style="color:#7dd3fc;margin-top:2px;">Última versión: <strong>v${LATEST_AGENT_VERSION}</strong></div>
+      `;
+      return;
+    }
+
+    const detected = liveAgentVersion || 'desconocida';
+    const isUpToDate = liveAgentVersion ? cmpVer(liveAgentVersion, LATEST_AGENT_VERSION) >= 0 : false;
+    const statusColor = isUpToDate ? '#34d399' : '#fbbf24';
+    const statusText = isUpToDate ? 'ACTUALIZADO (coincide)' : 'DESACTUALIZADO (versión vieja)';
+
+    card.innerHTML = `
+      <div style="font-weight:700;color:${statusColor};">${statusText}</div>
+      <div style="margin-top:4px;">Tu agente: <strong>v${detected}</strong></div>
+      <div style="color:#7dd3fc;">Última versión: <strong>v${LATEST_AGENT_VERSION}</strong></div>
+    `;
+  }
+
+  function sanitizeNetworkPortLabels() {
+    document.querySelectorAll('div, span, td, p').forEach((el) => {
+      if (el.children.length > 0) return;
+      const txt = (el.textContent || '').trim();
+      if (/puertos?\s*(no\s*v[aá]lidos?|inv[aá]lidos?)/i.test(txt)) {
+        const ports = Array.isArray(state?.networkScan?.hosts)
+          ? [...new Set(state.networkScan.hosts.flatMap((h) => h.openPorts || []).filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535))]
+          : [];
+        el.textContent = ports.length ? `Puertos abiertos: ${ports.join(', ')}` : 'Puertos TCP escaneados (sin abiertos comunes)';
+      }
+    });
+  }
+
+  async function refreshAgentVersionAndNetwork() {
+    if (typeof AGENT_URL === 'string') {
+      try {
+        const r = await fetch(`${AGENT_URL}/api/health`, { signal: AbortSignal.timeout(2000) });
+        if (r.ok) {
+          const j = await r.json();
+          if (j?.agentVersion) liveAgentVersion = String(j.agentVersion);
+        }
+      } catch (_) {}
+    }
+    renderVersionStatusBadge();
+    sanitizeNetworkPortLabels();
+  }
+
+  if (typeof renderAll === 'function') {
+    const prev = renderAll;
+    window.renderAll = function () {
+      prev();
+      renderVersionStatusBadge();
+      sanitizeNetworkPortLabels();
+    };
+  }
+
+  setInterval(refreshAgentVersionAndNetwork, 1500);
+  refreshAgentVersionAndNetwork();
+})();
