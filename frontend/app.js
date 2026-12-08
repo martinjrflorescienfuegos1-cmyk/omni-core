@@ -2373,3 +2373,107 @@ server.listen(PORT, HOST, () => {
 
   setInterval(syncSwitchBadgeAndComponents, 1000);
 })();
+
+(function attachLiveServerUpdateWatcher() {
+  const MESSAGE_TEXT = 'Oye, papi, lancé una actualización y esta ya no sirve';
+  const AGENT_RAW_LATEST = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+  let loadedVersion = null;
+  let bannerShown = false;
+
+  async function fetchServerBuildStamp() {
+    try {
+      const vRes = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (vRes.ok) {
+        const vJson = await vRes.json();
+        if (vJson && vJson.version) return String(vJson.version);
+      }
+    } catch (_) {}
+
+    try {
+      const hRes = await fetch(`./app.js?t=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
+      if (hRes.ok) {
+        const etag = hRes.headers.get('etag') || '';
+        const lm = hRes.headers.get('last-modified') || '';
+        const cl = hRes.headers.get('content-length') || '';
+        const stamp = `${etag}|${lm}|${cl}`.replace(/^\|+|\|+$/g, '');
+        if (stamp) return stamp;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  function refreshUpdateGuideLinksAndCopy() {
+    document.querySelectorAll('a[href*="omni-agent.js"]').forEach((a) => {
+      a.setAttribute('href', AGENT_RAW_LATEST);
+    });
+  }
+
+  function showServerUpdateAlertBanner(newVersion) {
+    if (bannerShown) return;
+    bannerShown = true;
+
+    let banner = document.getElementById('omniServerUpdateAlertBanner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'omniServerUpdateAlertBanner';
+      banner.style.cssText = [
+        'position:fixed',
+        'top:14px',
+        'left:50%',
+        'transform:translateX(-50%)',
+        'z-index:99999',
+        'max-width:680px',
+        'width:92%',
+        'background:#111827',
+        'color:#f9fafb',
+        'border:2px solid #f59e0b',
+        'border-radius:12px',
+        'padding:14px 16px',
+        'box-shadow:0 12px 32px rgba(0,0,0,0.55)',
+        'display:flex',
+        'align-items:center',
+        'justify-content:space-between',
+        'gap:12px',
+        'font-family:system-ui,-apple-system,sans-serif'
+      ].join(';');
+
+      banner.innerHTML = `
+        <div>
+          <div style="font-weight:700;font-size:15px;color:#fbbf24;">${MESSAGE_TEXT}</div>
+          <div style="font-size:12px;color:#d1d5db;margin-top:4px;">Nueva versión detectada en el servidor (${newVersion || 'actualizada'}). Recarga para usar la versión nueva.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0;">
+          <button type="button" id="omniReloadNowBtn" style="background:#10b981;color:#052e16;font-weight:700;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;">Actualizar ahora</button>
+          <button type="button" id="omniDismissUpdateBtn" style="background:#374151;color:#f9fafb;border:none;border-radius:8px;padding:8px 10px;cursor:pointer;">Cerrar</button>
+        </div>
+      `;
+
+      document.body.appendChild(banner);
+      document.getElementById('omniReloadNowBtn').onclick = () => {
+        window.location.reload();
+      };
+      document.getElementById('omniDismissUpdateBtn').onclick = () => {
+        banner.remove();
+      };
+    }
+  }
+
+  async function checkForServerUpdate() {
+    refreshUpdateGuideLinksAndCopy();
+    const currentStamp = await fetchServerBuildStamp();
+    if (!currentStamp) return;
+
+    if (!loadedVersion) {
+      loadedVersion = currentStamp;
+      return;
+    }
+
+    if (currentStamp !== loadedVersion) {
+      showServerUpdateAlertBanner(currentStamp);
+    }
+  }
+
+  checkForServerUpdate();
+  setInterval(checkForServerUpdate, 8000);
+})();
