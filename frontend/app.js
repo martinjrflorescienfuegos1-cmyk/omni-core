@@ -2477,3 +2477,171 @@ server.listen(PORT, HOST, () => {
   checkForServerUpdate();
   setInterval(checkForServerUpdate, 8000);
 })();
+
+(function attachSmartAgentVersionAndGamepadHydrator() {
+  const REQUIRED_AGENT_VERSION = '2.4.0';
+  const AGENT_GITHUB_RAW = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+  let outdatedBannerShown = false;
+
+  function compareSemver(a, b) {
+    const pa = String(a || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+      if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    }
+    return 0;
+  }
+
+  async function downloadLatestAgentFromGitHub() {
+    try {
+      const res = await fetch(`${AGENT_GITHUB_RAW}?t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const code = await res.text();
+        const blob = new Blob([code], { type: 'application/javascript;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'omni-agent.js';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        return;
+      }
+    } catch (_) {}
+    window.open(AGENT_GITHUB_RAW, '_blank', 'noopener');
+  }
+
+  function showOutdatedAgentModal(detectedVersion) {
+    if (outdatedBannerShown) return;
+    outdatedBannerShown = true;
+
+    let box = document.getElementById('omniOutdatedAgentBanner');
+    if (box) return;
+
+    box = document.createElement('div');
+    box.id = 'omniOutdatedAgentBanner';
+    box.style.cssText = [
+      'position:fixed',
+      'bottom:16px',
+      'right:16px',
+      'z-index:99998',
+      'max-width:460px',
+      'width:92%',
+      'background:#0f172a',
+      'color:#f8fafc',
+      'border:2px solid #38bdf8',
+      'border-radius:14px',
+      'padding:14px 16px',
+      'box-shadow:0 14px 36px rgba(0,0,0,0.6)',
+      'font-family:system-ui,-apple-system,sans-serif'
+    ].join(';');
+
+    box.innerHTML = `
+      <div style="font-weight:700;font-size:15px;color:#38bdf8;">Esta versión del Agente Local no está actualizada</div>
+      <div style="font-size:12.5px;color:#cbd5e1;margin-top:6px;line-height:1.45;">
+        Versión detectada en tu PC: <strong>${detectedVersion || 'anterior'}</strong> — Versión requerida: <strong>${REQUIRED_AGENT_VERSION}</strong>.<br>
+        Actualiza la página, descarga el nuevo agente y vuelve a ejecutar <code>node omni-agent.js</code> para ver CPU, batería y controles correctamente.
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+        <button type="button" id="omniDlNewAgentBtn" style="background:#10b981;color:#052e16;font-weight:700;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;">Descargar nuevo agente</button>
+        <button type="button" id="omniReloadPageAgentBtn" style="background:#2563eb;color:#ffffff;font-weight:600;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;">Actualizar página</button>
+        <button type="button" id="omniCloseAgentWarnBtn" style="background:#334155;color:#f8fafc;border:none;border-radius:8px;padding:8px 10px;cursor:pointer;">Cerrar</button>
+      </div>
+    `;
+
+    document.body.appendChild(box);
+    document.getElementById('omniDlNewAgentBtn').onclick = downloadLatestAgentFromGitHub;
+    document.getElementById('omniReloadPageAgentBtn').onclick = () => window.location.reload();
+    document.getElementById('omniCloseAgentWarnBtn').onclick = () => box.remove();
+  }
+
+  function classifyGamepadName(idStr) {
+    const lower = String(idStr || '').toLowerCase();
+    if (/054c|dualsense|dualshock|playstation|wireless controller/i.test(lower)) return 'PlayStation';
+    if (/045e|xbox|xinput/i.test(lower)) return 'Xbox';
+    if (/057e|joy-?con|pro controller|nintendo/i.test(lower)) return 'Nintendo Switch';
+    return 'Mando Externo';
+  }
+
+  function getBrowserConnectedGamepads() {
+    if (!navigator.getGamepads) return [];
+    const pads = Array.from(navigator.getGamepads() || []).filter(Boolean);
+    return pads.map((gp) => ({
+      name: gp.id || `Gamepad #${gp.index}`,
+      brand: classifyGamepadName(gp.id),
+      source: 'Navegador Gamepad API (En vivo)'
+    }));
+  }
+
+  function syncSmartCpuBatteryAndControllers() {
+    const pcData = state?.devices?.pc?.data;
+    if (pcData && pcData.cpu) {
+      const load = typeof pcData.cpu.loadPercent === 'number' ? `${pcData.cpu.loadPercent}%` : 'Activo';
+      document.querySelectorAll('.card').forEach((card) => {
+        const title = card.querySelector('.card-title, h3, h4, div');
+        if (!title || !/^CPU\s*\(/i.test((title.textContent || '').trim())) return;
+        card.querySelectorAll('div, span, strong').forEach((el) => {
+          if ((el.textContent || '').trim() === 'No reportado') {
+            el.textContent = load;
+          }
+        });
+      });
+    }
+
+    const browserPads = getBrowserConnectedGamepads();
+    const agentControllers = Array.isArray(state?.consoleControllers) ? state.consoleControllers : [];
+    const merged = [...agentControllers];
+    browserPads.forEach((bp) => {
+      if (!merged.some((m) => String(m.name || '').toLowerCase() === bp.name.toLowerCase())) {
+        merged.push(bp);
+      }
+    });
+
+    if (merged.length > 0) {
+      document.querySelectorAll('.card').forEach((card) => {
+        const heading = card.querySelector('.card-title, h3, h4, div');
+        if (!heading || !/Detección Automática.*Mandos Xbox/i.test(heading.textContent || '')) return;
+        const emptyMsg = Array.from(card.querySelectorAll('div, p, span')).find((el) =>
+          /Sin mandos Xbox o PlayStation conectados en este momento/i.test(el.textContent || '')
+        );
+        if (emptyMsg) {
+          emptyMsg.innerHTML = merged
+            .map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,0.15);"><span>Plataforma: <strong>${c.brand}</strong></span><span>${c.name}</span></div>`)
+            .join('');
+        }
+      });
+    }
+  }
+
+  async function verifyConnectedAgentVersion() {
+    if (!state?.agentOnline) return;
+    try {
+      const res = await fetch(`${AGENT_URL}/api/health`, { signal: AbortSignal.timeout(2500) });
+      if (!res.ok) return;
+      const info = await res.json();
+      const ver = info?.agentVersion || '1.0.0';
+      if (compareSemver(ver, REQUIRED_AGENT_VERSION) < 0) {
+        showOutdatedAgentModal(ver);
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('gamepadconnected', () => {
+    syncSmartCpuBatteryAndControllers();
+  });
+
+  if (typeof renderAll === 'function') {
+    const prevAll = renderAll;
+    window.renderAll = function () {
+      prevAll();
+      syncSmartCpuBatteryAndControllers();
+    };
+  }
+
+  setInterval(() => {
+    syncSmartCpuBatteryAndControllers();
+    verifyConnectedAgentVersion();
+  }, 2500);
+})();

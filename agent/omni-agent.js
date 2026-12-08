@@ -2,6 +2,7 @@ const http = require('http');
 const os = require('os');
 const { exec } = require('child_process');
 
+const AGENT_VERSION = '2.4.0';
 const PORT = process.env.PORT || 3000;
 const HOST = '127.0.0.1';
 
@@ -18,7 +19,7 @@ function runCmd(cmd, timeoutMs = 6000) {
   });
 }
 
-function runPs(psCommand, timeoutMs = 7000) {
+function runPs(psCommand, timeoutMs = 7500) {
   const encoded = Buffer.from(psCommand, 'utf16le').toString('base64');
   return runCmd(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, timeoutMs);
 }
@@ -52,10 +53,14 @@ function getCpuLoadPercent() {
       const b = sampleCpuTimes();
       const idleDiff = b.idle - a.idle;
       const totalDiff = b.total - a.total;
-      if (totalDiff <= 0) return resolve(null);
+      if (totalDiff <= 0) {
+        const load1 = (os.loadavg && os.loadavg()[0]) || 0;
+        const cores = (os.cpus() || []).length || 1;
+        return resolve(Math.max(1, Math.min(100, Math.round((load1 / cores) * 100))));
+      }
       const pct = Math.round(((totalDiff - idleDiff) / totalDiff) * 100);
-      resolve(Math.max(0, Math.min(100, pct)));
-    }, 200);
+      resolve(Math.max(1, Math.min(100, pct)));
+    }, 250);
   });
 }
 
@@ -233,42 +238,70 @@ async function readWindowsDetails() {
 $ErrorActionPreference = 'SilentlyContinue'
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, LoadPercentage
 $osInfo = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Version, BuildNumber
+$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1 Manufacturer, Model, PCSystemType
 $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name } | Where-Object { $_ })
 $disks = @(Get-CimInstance Win32_DiskDrive | ForEach-Object { "$($_.Model) ($([math]::Round($_.Size/1GB,1)) GB)" })
 $parts = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { "$($_.DeviceID) $([math]::Round(($_.Size-$_.FreeSpace)/1GB,1))GB/$([math]::Round($_.Size/1GB,1))GB" })
+
 $bats = @(Get-CimInstance Win32_Battery)
+if ($bats.Count -eq 0) {
+  $bats = @(Get-WmiObject Win32_Battery)
+}
+$wmiBatStatus = Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus | Select-Object -First 1
+$pnpBat = @(Get-PnpDevice -Class Battery -PresentOnly)
+
 $batObj = if ($bats.Count -gt 0) {
   $b = $bats[0]
+  $pct = if ($null -ne $b.EstimatedChargeRemaining) { [int]$b.EstimatedChargeRemaining } elseif ($wmiBatStatus -and $wmiBatStatus.RemainingCapacity) { 100 } else { $null }
+  $volt = if ($b.DesignVoltage) { "$([math]::Round($b.DesignVoltage/1000,2)) V" } elseif ($wmiBatStatus -and $wmiBatStatus.Voltage) { "$([math]::Round($wmiBatStatus.Voltage/1000,2)) V" } else { "Reportado por ACPI" }
+  $chg = ($b.BatteryStatus -eq 2) -or ($wmiBatStatus -and $wmiBatStatus.Charging -eq $true)
   @{
     hasBattery = $true
-    percent = $b.EstimatedChargeRemaining
-    voltage = if ($b.DesignVoltage) { "$([math]::Round($b.DesignVoltage/1000,2)) V" } else { "No reportado" }
-    status = "$($b.BatteryStatus)"
-    isCharging = ($b.BatteryStatus -eq 2)
+    percent = $pct
+    voltage = $volt
+    status = if ($chg) { "Cargando" } else { "Con batería ($($b.BatteryStatus))" }
+    isCharging = $chg
     cycleCount = 0
-    cycleNote = "Batería Windows detectada"
+    cycleNote = "Batería Windows ACPI"
+  }
+} elseif ($wmiBatStatus -or $pnpBat.Count -gt 0 -or ($cs -and $cs.PCSystemType -eq 2)) {
+  $volt = if ($wmiBatStatus -and $wmiBatStatus.Voltage) { "$([math]::Round($wmiBatStatus.Voltage/1000,2)) V" } else { "Batería interna" }
+  @{
+    hasBattery = $true
+    percent = $null
+    voltage = $volt
+    status = if ($wmiBatStatus -and $wmiBatStatus.Charging) { "Cargando" } else { "Batería detectada (ACPI)" }
+    isCharging = [bool]($wmiBatStatus -and $wmiBatStatus.Charging)
+    cycleCount = 0
+    cycleNote = "Batería detectada en laptop"
   }
 } else {
   @{
     hasBattery = $false
     percent = $null
     voltage = "Sin batería"
-    status = "Sin batería (PC de escritorio / AC)"
+    status = "Sin batería (PC de escritorio / corriente directa)"
     isCharging = $false
     cycleCount = 0
-    cycleNote = "Sin batería en este equipo Windows"
+    cycleNote = "Sin batería en este equipo"
   }
 }
+
+$tz = Get-CimInstance -Namespace root\\wmi -ClassName MSAcpi_ThermalZoneTemperature | Select-Object -First 1
+$tempC = if ($tz -and $tz.CurrentTemperature) { [math]::Round(($tz.CurrentTemperature / 10) - 273.15, 1) } else { $null }
+
 $netAdap = Get-CimInstance Win32_NetworkAdapterConfiguration | Where-Object { $_.IPEnabled -eq $true } | Select-Object -First 1
 $ip = if ($netAdap -and $netAdap.IPAddress) { ($netAdap.IPAddress | Where-Object { $_ -match '^\\d+\\.\\d+\\.\\d+\\.\\d+$' } | Select-Object -First 1) } else { "No reportado" }
 $mac = if ($netAdap -and $netAdap.MACAddress) { $netAdap.MACAddress.ToUpper() } else { "No reportada" }
 $iface = if ($netAdap -and $netAdap.Description) { $netAdap.Description } else { "No reportado" }
+
 $out = @{
   cpuName = if ($cpu -and $cpu.Name) { $cpu.Name.Trim() } else { $null }
   vendor = if ($cpu -and $cpu.Manufacturer) { $cpu.Manufacturer.Trim() } else { "Windows" }
   cores = if ($cpu -and $cpu.NumberOfLogicalProcessors) { [int]$cpu.NumberOfLogicalProcessors } else { $null }
   physicalCores = if ($cpu -and $cpu.NumberOfCores) { [int]$cpu.NumberOfCores } else { $null }
   loadPercent = if ($cpu -and $null -ne $cpu.LoadPercentage) { [int]$cpu.LoadPercentage } else { $null }
+  tempC = $tempC
   osCaption = if ($osInfo -and $osInfo.Caption) { "$($osInfo.Caption) ($($osInfo.Version))" } else { "Windows" }
   gpu = if ($gpus.Count -gt 0) { ($gpus -join " | ") } else { "No reportado" }
   disks = $disks
@@ -284,7 +317,7 @@ $out = @{
 }
 $out | ConvertTo-Json -Compress -Depth 4
 `;
-  const res = await runPs(psScript, 8000);
+  const res = await runPs(psScript, 8500);
   if (!res.ok || !res.stdout) return null;
   try {
     return JSON.parse(res.stdout);
@@ -307,7 +340,9 @@ async function getPcSummary() {
   let physicalCores = cores;
   let vendor = process.platform === 'win32' ? 'Windows' : 'Intel';
   let tempC = null;
-  let loadPercent = await getCpuLoadPercent();
+  const sampledLoad = await getCpuLoadPercent();
+  let loadPercent = sampledLoad;
+
   let battery = { hasBattery: false, percent: null, voltage: 'Sin batería', isCharging: false, cycleCount: 0, cycleNote: 'Sin batería' };
   let network = { iface: 'No reportado', ipv4: 'No reportado', mac: 'No reportada', speed: 'No reportada', subnet: 'No reportado' };
   let hardware = { gpu: 'No reportado', mainDisk: 'No reportado', disks: [], partitions: [], thermalZones: [], keyboardInterrupts: 0 };
@@ -341,7 +376,8 @@ async function getPcSummary() {
       if (win.vendor) vendor = win.vendor;
       if (win.cores) cores = win.cores;
       if (win.physicalCores) physicalCores = win.physicalCores;
-      if (typeof win.loadPercent === 'number') loadPercent = win.loadPercent;
+      if (typeof win.loadPercent === 'number' && win.loadPercent >= 0) loadPercent = win.loadPercent;
+      if (typeof win.tempC === 'number' && win.tempC > 0 && win.tempC < 125) tempC = win.tempC;
       if (win.battery) battery = win.battery;
       if (win.network) network = win.network;
       systemExtra = {
@@ -354,13 +390,14 @@ async function getPcSummary() {
         mainDisk: (win.disks && win.disks[0]) || 'No reportado',
         disks: win.disks || [],
         partitions: win.partitions || [],
-        thermalZones: [],
+        thermalZones: tempC !== null ? [`ACPI Thermal: ${tempC}°C`] : [],
         keyboardInterrupts: 0
       };
     }
   }
 
   return {
+    agentVersion: AGENT_VERSION,
     name: os.hostname(),
     platform: process.platform,
     arch: process.arch,
@@ -382,7 +419,7 @@ async function getPcSummary() {
 function classifyControllerBrand(name, vid = '', pid = '') {
   const lower = `${name || ''} ${vid} ${pid}`.toLowerCase();
   const v = (vid || '').toLowerCase();
-  if (v === '045e' || /xbox|x-box|microsoft.*controller/i.test(lower)) return 'Xbox';
+  if (v === '045e' || /xbox|x-box|microsoft.*controller|xinput/i.test(lower)) return 'Xbox';
   if (v === '054c' || /playstation|dualshock|dualsense|ps4|ps5|sony.*controller|wireless controller/i.test(lower)) return 'PlayStation';
   if (v === '057e' || /joy-?con|pro controller|nintendo/i.test(lower)) return 'Nintendo Switch';
   return 'Mando Externo';
@@ -407,43 +444,71 @@ function isRealGameController(name, handlers, vid = '') {
   ];
   if (excluded.some((k) => lower.includes(k))) return false;
   if (['045e', '054c', '057e'].includes((vid || '').toLowerCase())) return true;
-  return /js\d+/i.test(handlers || '') || /joy-?con|pro controller|gamepad|controller|xbox|dualshock|dualsense|playstation/i.test(lower);
+  return /js\d+/i.test(handlers || '') || /joy-?con|pro controller|gamepad|controller|xbox|dualshock|dualsense|playstation|wireless controller|xinput/i.test(lower);
 }
 
 async function scanLinuxInputs() {
   if (process.platform === 'win32') {
     const psUsb = await runPs(`
 $ErrorActionPreference = 'SilentlyContinue'
-$devs = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.DeviceID -match 'VID_[0-9A-F]{4}' -and $_.Name })
+$devs = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VID_[0-9A-F]{4}' -or $_.Class -in @('HIDClass','XboxComposite','Bluetooth') })
 $list = @()
 foreach ($d in $devs) {
-  if ($d.DeviceID -match 'VID_([0-9A-F]{4}).*PID_([0-9A-F]{4})') {
-    $list += @{ vid = $matches[1].ToLower(); pid = $matches[2].ToLower(); label = $d.Name }
+  $vid = ''
+  $pid = ''
+  if ($d.InstanceId -match 'VID_([0-9A-F]{4})') { $vid = $matches[1].ToLower() }
+  if ($d.InstanceId -match 'PID_([0-9A-F]{4})') { $pid = $matches[1].ToLower() }
+  if ($vid -or ($d.FriendlyName -match 'Xbox|PlayStation|DualSense|DualShock|Wireless Controller|Joy-Con|Pro Controller|Gamepad|Controller')) {
+    $list += @{ vid = $vid; pid = $pid; label = ($d.FriendlyName -or $d.Name); cls = $d.Class; id = $d.InstanceId }
   }
 }
 $list | ConvertTo-Json -Compress
-`, 6000);
+`, 6500);
     const usb = [];
+    const bluetoothDevices = [];
+    const controllers = [];
     if (psUsb.ok && psUsb.stdout) {
       try {
         const parsed = JSON.parse(psUsb.stdout);
         const arr = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+        const seen = new Set();
         arr.forEach((u) => {
-          const brand = classifyControllerBrand(u.label, u.vid, u.pid);
-          const category = u.vid === '057e' ? 'switch' : (brand === 'Xbox' || brand === 'PlayStation' ? 'console-controller' : 'usb');
-          usb.push({ vid: u.vid, pid: u.pid, label: u.label, category, brand });
+          const label = String(u.label || '').trim();
+          if (!label) return;
+          const key = `${u.vid}:${u.pid}:${label}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+
+          const brand = classifyControllerBrand(label, u.vid, u.pid);
+          const isSwitchConsoleUsb = u.vid === '057e' && !/joy-?con|pro controller/i.test(label);
+          const category = isSwitchConsoleUsb ? 'switch' : (brand === 'Xbox' || brand === 'PlayStation' ? 'console-controller' : 'usb');
+
+          if (u.vid) {
+            usb.push({ vid: u.vid, pid: u.pid || '', label, category, brand });
+          }
+          if (/BTHENUM|BLUETOOTH/i.test(u.id || '') || u.cls === 'Bluetooth') {
+            bluetoothDevices.push({ mac: u.id || 'BT', name: label, connected: true, brand });
+          }
+          if (isRealGameController(label, '', u.vid)) {
+            controllers.push({ name: label, handlers: u.cls || 'Windows HID', transport: 'Windows PnP', brand });
+          }
         });
       } catch (_) {}
     }
-    const switchDetected = usb.some((u) => u.vid === '057e');
-    const consoleControllers = usb
-      .filter((u) => u.brand === 'Xbox' || u.brand === 'PlayStation' || u.category === 'console-controller')
-      .map((u) => ({ name: u.label, brand: u.brand, vid: u.vid, pid: u.pid, source: 'USB Windows' }));
-    return { usb, adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers, switchDetected };
+    const switchDetected = usb.some((u) => u.category === 'switch');
+    const consoleControllers = [
+      ...usb
+        .filter((u) => u.brand === 'Xbox' || u.brand === 'PlayStation' || u.category === 'console-controller')
+        .map((u) => ({ name: u.label, brand: u.brand, vid: u.vid, pid: u.pid, source: 'USB / HID Windows' })),
+      ...controllers
+        .filter((c) => c.brand === 'Xbox' || c.brand === 'PlayStation' || c.brand === 'Nintendo Switch')
+        .map((c) => ({ name: c.name, brand: c.brand, source: c.transport }))
+    ];
+    return { agentVersion: AGENT_VERSION, usb, adbDevices: [], bluetoothDevices, controllers, consoleControllers, switchDetected };
   }
 
   if (process.platform !== 'linux') {
-    return { usb: [], adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers: [], switchDetected: false };
+    return { agentVersion: AGENT_VERSION, usb: [], adbDevices: [], bluetoothDevices: [], controllers: [], consoleControllers: [], switchDetected: false };
   }
 
   const [lsusbRes, adbRes, btRes, inputRes] = await Promise.all([
@@ -462,12 +527,13 @@ $list | ConvertTo-Json -Compress
       const pid = match[2].toLowerCase();
       const label = match[3].trim();
       const brand = classifyControllerBrand(label, vid, pid);
-      const category = vid === '057e' ? 'switch' : (brand === 'Xbox' || brand === 'PlayStation' ? 'console-controller' : 'usb');
+      const isSwitchConsoleUsb = vid === '057e' && !/joy-?con|pro controller/i.test(label);
+      const category = isSwitchConsoleUsb ? 'switch' : (brand === 'Xbox' || brand === 'PlayStation' ? 'console-controller' : 'usb');
       usb.push({ vid, pid, label, category, brand });
     });
   }
 
-  const switchDetected = usb.some((u) => u.vid === '057e');
+  const switchDetected = usb.some((u) => u.category === 'switch');
 
   const adbDevices = [];
   if (adbRes.ok && adbRes.stdout) {
@@ -520,7 +586,7 @@ $list | ConvertTo-Json -Compress
       .map((c) => ({ name: c.name, brand: c.brand, handlers: c.handlers, source: 'Linux Input' }))
   ];
 
-  return { usb, adbDevices, bluetoothDevices, controllers, consoleControllers, switchDetected };
+  return { agentVersion: AGENT_VERSION, usb, adbDevices, bluetoothDevices, controllers, consoleControllers, switchDetected };
 }
 
 async function scanLocalNetworkAndPorts() {
@@ -674,11 +740,18 @@ const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (urlPath === '/api/health') {
-    return sendJson(res, 200, { online: true, hostname: os.hostname(), platform: process.platform, arch: process.arch, port: PORT });
+    return sendJson(res, 200, {
+      online: true,
+      agentVersion: AGENT_VERSION,
+      hostname: os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      port: PORT
+    });
   }
   if (urlPath === '/api/pc') {
     const data = await getPcSummary();
-    return sendJson(res, 200, { ok: true, data });
+    return sendJson(res, 200, { ok: true, agentVersion: AGENT_VERSION, data });
   }
   if (urlPath === '/api/scan' || urlPath === '/api/controllers/live') {
     const scanned = await scanLinuxInputs();
@@ -697,5 +770,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`OMNI-CORE Agente corriendo en http://${HOST}:${PORT}`);
+  console.log(`OMNI-CORE Agente v${AGENT_VERSION} corriendo en http://${HOST}:${PORT}`);
 });
