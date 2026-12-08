@@ -2726,3 +2726,103 @@ server.listen(PORT, HOST, () => {
 
   setInterval(injectReinstallAndExplanationBlock, 1000);
 })();
+
+(function enforceAlwaysLatestAgentDownloadAndUpdateGuide() {
+  const LATEST_AGENT_RAW = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+
+  async function downloadAlwaysFreshAgent() {
+    try {
+      const res = await fetch(`${LATEST_AGENT_RAW}?nocache=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const text = await res.text();
+        if (text && text.includes('AGENT_VERSION')) {
+          const blob = new Blob([text], { type: 'application/javascript;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'omni-agent.js';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          return true;
+        }
+      }
+    } catch (_) {}
+    window.open(`${LATEST_AGENT_RAW}?nocache=${Date.now()}`, '_blank', 'noopener');
+    return false;
+  }
+
+  function showExactHowToUpdateModal() {
+    const prev = document.getElementById('omniExactUpdateStepsModal');
+    if (prev) prev.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'omniExactUpdateStepsModal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:760px;width:95%;max-height:90vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3>Cómo actualizar el Agente Local a la última versión</h3>
+          <button type="button" class="btn btn-ghost btn-sm" id="closeExactUpdateModalBtn">Cerrar</button>
+        </div>
+        <p class="subtitle" style="margin-bottom:12px;">
+          El navegador no sobrescribe solo tu archivo <code>omni-agent.js</code>. Sigue estos 3 pasos para reemplazarlo con la versión nueva:
+        </p>
+
+        <div class="card" style="padding:12px;margin-bottom:10px;">
+          <div class="card-title">Paso 1: Cierra el agente anterior</div>
+          <p class="subtitle">Ve a la ventana de terminal donde corría el agente anterior y presiona <strong>Ctrl + C</strong> (o cierra esa ventana).</p>
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:10px;">
+          <div class="card-title">Paso 2: Descarga el nuevo omni-agent.js actualizado</div>
+          <p class="subtitle" style="margin-bottom:8px;">Pulsa el botón de abajo para descargar la última versión directo del repositorio (se guarda en tu carpeta Descargas / Downloads):</p>
+          <button type="button" class="btn btn-primary btn-sm" id="modalFreshDlAgentBtn">Descargar omni-agent.js (Última versión)</button>
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:10px;">
+          <div class="card-title">Paso 3: Ejecuta el nuevo agente en una terminal</div>
+          <p class="subtitle" style="margin-top:6px;"><strong>En Linux (Arch / Ubuntu / Mint):</strong></p>
+          <pre style="white-space:pre-wrap;font-size:12px;padding:8px;background:#050811;border-radius:8px;color:#7dd3fc;">fuser -k 3000/tcp 2>/dev/null || true
+cd ~/Descargas && node omni-agent.js</pre>
+          <p class="subtitle" style="margin-top:8px;"><strong>En Windows (PowerShell):</strong></p>
+          <pre style="white-space:pre-wrap;font-size:12px;padding:8px;background:#050811;border-radius:8px;color:#7dd3fc;">cd $HOME\\Downloads; node .\\omni-agent.js</pre>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+    document.getElementById('closeExactUpdateModalBtn').onclick = () => modal.remove();
+    document.getElementById('modalFreshDlAgentBtn').onclick = downloadAlwaysFreshAgent;
+  }
+
+  function rewireAllDownloadAndUpdateButtons() {
+    ['autoDownloadAgentBtn', 'modalInstallDownloadBtn', 'downloadAgentFromModalBtn', 'omniDlNewAgentBtn', 'omniReinstallNowBtn'].forEach((id) => {
+      const btn = document.getElementById(id);
+      if (btn && btn.dataset.freshWired !== '1') {
+        btn.dataset.freshWired = '1';
+        btn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          downloadAlwaysFreshAgent();
+        };
+      }
+    });
+
+    const banner = document.getElementById('omniServerUpdateAlertBanner') || document.getElementById('omniOutdatedAgentBanner');
+    if (banner && !document.getElementById('omniHowToUpdateStepsBtn')) {
+      const stepsBtn = document.createElement('button');
+      stepsBtn.type = 'button';
+      stepsBtn.id = 'omniHowToUpdateStepsBtn';
+      stepsBtn.textContent = 'Cómo actualizar';
+      stepsBtn.style.cssText = 'background:#38bdf8;color:#082f49;font-weight:700;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;';
+      stepsBtn.onclick = showExactHowToUpdateModal;
+      const btnContainer = banner.querySelector('div:last-child') || banner;
+      btnContainer.appendChild(stepsBtn);
+    }
+  }
+
+  setInterval(rewireAllDownloadAndUpdateButtons, 900);
+  rewireAllDownloadAndUpdateButtons();
+})();
