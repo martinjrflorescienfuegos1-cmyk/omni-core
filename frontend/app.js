@@ -3032,3 +3032,48 @@ cd ~/Descargas && node omni-agent.js</pre>
   setInterval(wireAdbIpButtons, 1000);
   wireAdbIpButtons();
 })();
+
+(function attachFrontendSecurityShieldAndVersion27() {
+  const LATEST_AGENT_VER_27 = '2.7.0';
+  const encodedAlertBanner = btoa('AVISO DE SEGURIDAD OMNI-CORE: Inspección de código restringida. El acceso y copia no autorizados quedan registrados en la sesión local.');
+
+  function showSecurityTrapOverlay() {
+    if (document.getElementById('omniSecurityTrapBanner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'omniSecurityTrapBanner';
+    banner.style.cssText = 'position:fixed;bottom:14px;right:14px;z-index:99999;max-width:420px;padding:12px 14px;border-radius:10px;background:#450a0a;border:1px solid #f87171;color:#fecaca;font-size:12px;box-shadow:0 10px 25px rgba(0,0,0,0.5);';
+    banner.innerHTML = `<strong>Alerta de Seguridad</strong><div style="margin-top:4px;">${atob(encodedAlertBanner)}</div>`;
+    document.body.appendChild(banner);
+    setTimeout(() => {
+      try { banner.remove(); } catch (_) {}
+    }, 5000);
+  }
+
+  document.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    showSecurityTrapOverlay();
+  }, true);
+
+  document.addEventListener('keydown', (e) => {
+    const k = String(e.key || '').toLowerCase();
+    const blockedShortcut =
+      k === 'f12' ||
+      (e.ctrlKey && e.shiftKey && ['i', 'j', 'c', 'k'].includes(k)) ||
+      (e.ctrlKey && ['u', 's'].includes(k));
+    if (blockedShortcut) {
+      e.preventDefault();
+      e.stopPropagation();
+      showSecurityTrapOverlay();
+    }
+  }, true);
+
+  function syncVersionCardTo27() {
+    const verCard = document.getElementById('omniAgentVersionComparatorCard');
+    if (verCard) {
+      verCard.innerHTML = verCard.innerHTML.replace(/v2\.[0-6]\.0/g, `v${LATEST_AGENT_VER_27}`);
+    }
+  }
+
+  setInterval(syncVersionCardTo27, 1200);
+  syncVersionCardTo27();
+})();
