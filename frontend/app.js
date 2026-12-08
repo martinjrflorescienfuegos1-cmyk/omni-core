@@ -2645,3 +2645,40 @@ server.listen(PORT, HOST, () => {
     verifyConnectedAgentVersion();
   }, 2500);
 })();
+
+(function enhanceAgentUpdateAndSeparateWindowFlow() {
+  const AGENT_RAW_URL = 'https://raw.githubusercontent.com/martinjrflorescienfuegos1-cmyk/omni-core/main/agent/omni-agent.js';
+
+  function bindEnhancedAgentUpdateBox() {
+    const box = document.getElementById('omniOutdatedAgentBanner');
+    if (!box || box.dataset.enhanced === '1') return;
+    box.dataset.enhanced = '1';
+
+    const msgDiv = box.querySelector('div:nth-child(2)');
+    if (msgDiv) {
+      msgDiv.innerHTML = `
+        <strong>Tienes que descargar nuevamente el nuevo agente</strong> (el navegador no puede actualizar el archivo local por sí solo).<br>
+        1) Descarga el nuevo <code>omni-agent.js</code>.<br>
+        2) Cierra el agente anterior si está abierto.<br>
+        3) Abre una <strong>ventana de terminal aparte</strong> y ejecuta:<br>
+        <code style="display:block;margin-top:6px;padding:6px 8px;background:#020617;border-radius:6px;color:#7dd3fc;">cd $HOME\\Downloads; node .\\omni-agent.js</code>
+      `;
+    }
+
+    const dlBtn = box.querySelector('#omniDlNewAgentBtn');
+    if (dlBtn) {
+      dlBtn.addEventListener('click', () => {
+        let readyTag = document.getElementById('omniAgentReadyToRunMsg');
+        if (!readyTag) {
+          readyTag = document.createElement('div');
+          readyTag.id = 'omniAgentReadyToRunMsg';
+          readyTag.style.cssText = 'margin-top:10px;padding:8px 10px;border-radius:8px;background:#064e3b;color:#a7f3d0;font-size:12px;font-weight:600;';
+          box.appendChild(readyTag);
+        }
+        readyTag.textContent = 'Listo: ya tienes el nuevo programa omni-agent.js. Cierra el viejo y ejecútalo en una ventana aparte con: cd $HOME\\Downloads; node .\\omni-agent.js';
+      });
+    }
+  }
+
+  setInterval(bindEnhancedAgentUpdateBox, 1000);
+})();
