@@ -2913,3 +2913,122 @@ cd ~/Descargas && node omni-agent.js</pre>
   setInterval(refreshAgentVersionAndNetwork, 1500);
   refreshAgentVersionAndNetwork();
 })();
+
+(function attachFireTvAndSmartTvAdbConnector() {
+  const LATEST_AGENT_VER_26 = '2.6.0';
+  let connectedTvInfo = null;
+
+  function renderTvSpecsCard(info) {
+    const host = document.getElementById('tabView') || document.querySelector('.main-content');
+    if (!host) return;
+    let card = document.getElementById('omniFireTvSpecsCard');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'omniFireTvSpecsCard';
+      card.className = 'card';
+      card.style.marginTop = '12px';
+      host.appendChild(card);
+    }
+
+    if (!info || !info.connected) {
+      card.innerHTML = `
+        <div class="card-title">Fire TV / Smart TV — Conexión ADB y Características</div>
+        <p class="subtitle">${info?.message || 'Escribe una IP o pulsa "Conectar ADB :5555" en un equipo de la red para conectarte y ver tipo de equipo, modelo, sistema, resolución y RAM.'}</p>
+      `;
+      return;
+    }
+
+    card.innerHTML = `
+      <div class="card-title">Conectado: ${info.deviceType} — ${info.model}</div>
+      <div class="kv-list" style="margin-top:8px;">
+        <div class="kv-row"><span class="kv-key">Tipo detectado</span><span class="kv-val">${info.deviceType}</span></div>
+        <div class="kv-row"><span class="kv-key">Marca / Fabricante</span><span class="kv-val">${info.brand} / ${info.manufacturer}</span></div>
+        <div class="kv-row"><span class="kv-key">Modelo</span><span class="kv-val">${info.model}</span></div>
+        <div class="kv-row"><span class="kv-key">Sistema / Versión</span><span class="kv-val">${info.osVersion} (API ${info.sdk})</span></div>
+        <div class="kv-row"><span class="kv-key">Resolución</span><span class="kv-val">${info.resolution}</span></div>
+        <div class="kv-row"><span class="kv-key">RAM Total</span><span class="kv-val">${info.totalRam}</span></div>
+        <div class="kv-row"><span class="kv-key">Dirección ADB</span><span class="kv-val">${info.target}</span></div>
+      </div>
+    `;
+  }
+
+  async function triggerAdbIpConnection(ipVal, portVal = 5555) {
+    const baseUrl = typeof AGENT_URL === 'string' ? AGENT_URL : 'http://127.0.0.1:3000';
+    const cleanIp = String(ipVal || '').trim();
+    if (!cleanIp) return;
+
+    renderTvSpecsCard({ connected: false, message: `Conectando por ADB a ${cleanIp}:${portVal}...` });
+
+    try {
+      const res = await fetch(`${baseUrl}/api/adb/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: cleanIp, port: Number(portVal) || 5555 })
+      });
+      const data = await res.json();
+      if (data && data.connected) {
+        connectedTvInfo = data;
+        if (window.state?.devices) {
+          window.state.devices.tv = { connected: true, data };
+        }
+        renderTvSpecsCard(data);
+        if (typeof renderAll === 'function') renderAll();
+      } else {
+        renderTvSpecsCard({
+          connected: false,
+          message: data?.message || data?.error || `No se pudo conectar a ${cleanIp}:${portVal}. Revisa que ADB por red esté habilitado.`
+        });
+      }
+    } catch (err) {
+      renderTvSpecsCard({
+        connected: false,
+        message: `Error al contactar al agente en ${baseUrl}: ${err?.message || 'sin respuesta'}`
+      });
+    }
+  }
+
+  function wireAdbIpButtons() {
+    document.querySelectorAll('button').forEach((btn) => {
+      if (btn.dataset.adbIpWired === '1') return;
+      const label = (btn.textContent || '').trim();
+      if (/conectar\s*adb\s*:?5555/i.test(label)) {
+        btn.dataset.adbIpWired = '1';
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+
+          const row = btn.closest('div, tr, .card');
+          const rowText = row ? row.textContent || '' : '';
+          const rowIpMatch = rowText.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+          const inputEl = document.querySelector('input[placeholder*="IP"], input[placeholder*="Fire"], input[id*="ip" i]');
+          const chosenIp = (rowIpMatch && rowIpMatch[1] !== '192.168.0.120')
+            ? rowIpMatch[1]
+            : ((inputEl && inputEl.value.trim()) || (rowIpMatch && rowIpMatch[1]) || '');
+
+          if (!chosenIp) {
+            renderTvSpecsCard({ connected: false, message: 'Escribe la IP del Fire TV / Smart TV (ej. 192.168.0.50) o pulsa "Conectar ADB :5555" en la fila del equipo.' });
+            return;
+          }
+          triggerAdbIpConnection(chosenIp, 5555);
+        });
+      }
+    });
+
+    const verCard = document.getElementById('omniAgentVersionComparatorCard');
+    if (verCard) {
+      verCard.innerHTML = verCard.innerHTML.replace(/v2\.5\.0/g, `v${LATEST_AGENT_VER_26}`);
+    }
+  }
+
+  if (typeof renderAll === 'function') {
+    const prev = renderAll;
+    window.renderAll = function () {
+      prev();
+      wireAdbIpButtons();
+      if (connectedTvInfo) renderTvSpecsCard(connectedTvInfo);
+    };
+  }
+
+  setInterval(wireAdbIpButtons, 1000);
+  wireAdbIpButtons();
+})();

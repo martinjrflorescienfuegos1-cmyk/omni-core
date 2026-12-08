@@ -3,9 +3,11 @@ const os = require('os');
 const net = require('net');
 const { exec } = require('child_process');
 
-const AGENT_VERSION = '2.5.0';
+const AGENT_VERSION = '2.6.0';
 const PORT = process.env.PORT || 3000;
 const HOST = '127.0.0.1';
+
+let lastRemoteAdbTarget = null;
 
 function runCmd(cmd, timeoutMs = 6000) {
   return new Promise((resolve) => {
@@ -33,6 +35,25 @@ function sendJson(res, statusCode, payload) {
     'Access-Control-Allow-Headers': 'Content-Type'
   });
   res.end(JSON.stringify(payload, null, 2));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk.toString();
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (_) {
+        const params = new URLSearchParams(raw);
+        resolve(Object.fromEntries(params.entries()));
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
 }
 
 function sampleCpuTimes() {
@@ -694,15 +715,88 @@ async function scanLocalNetworkAndPorts() {
   };
 }
 
+async function connectAndInspectTvOrAdb(rawIp, rawPort = 5555) {
+  const ip = String(rawIp || '').trim();
+  const port = Number(rawPort || 5555) || 5555;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
+    return { ok: false, connected: false, error: 'Dirección IP inválida' };
+  }
+  const target = `${ip}:${port}`;
+  lastRemoteAdbTarget = target;
+
+  const connRes = await runCmd(`adb connect ${target}`, 5500);
+  const devListRes = await runCmd('adb devices', 4000);
+  const isOnline = (devListRes.stdout || '').includes(`${target}\tdevice`) || /connected to/i.test(`${connRes.stdout} ${connRes.stderr}`);
+
+  if (!isOnline) {
+    return {
+      ok: false,
+      connected: false,
+      target,
+      ip,
+      port,
+      message: connRes.stdout || connRes.stderr || 'No se pudo conectar por ADB (verifica que Depuración ADB esté activa en el equipo y autorices la llave en pantalla)'
+    };
+  }
+
+  const [
+    modelR,
+    brandR,
+    manufR,
+    verR,
+    sdkR,
+    charR,
+    sizeR,
+    memR,
+    propR
+  ] = await Promise.all([
+    runCmd(`adb -s ${target} shell getprop ro.product.model`),
+    runCmd(`adb -s ${target} shell getprop ro.product.brand`),
+    runCmd(`adb -s ${target} shell getprop ro.product.manufacturer`),
+    runCmd(`adb -s ${target} shell getprop ro.build.version.release`),
+    runCmd(`adb -s ${target} shell getprop ro.build.version.sdk`),
+    runCmd(`adb -s ${target} shell getprop ro.build.characteristics`),
+    runCmd(`adb -s ${target} shell wm size`),
+    runCmd(`adb -s ${target} shell cat /proc/meminfo | head -n 2`),
+    runCmd(`adb -s ${target} shell getprop ro.product.name`)
+  ]);
+
+  const brand = (brandR.stdout || '').trim();
+  const manuf = (manufR.stdout || '').trim();
+  const model = (modelR.stdout || '').trim();
+  const chars = (charR.stdout || '').trim();
+  const isFireTv = /amazon|fire|aft/i.test(`${brand} ${manuf} ${model} ${propR.stdout}`);
+  const deviceType = isFireTv ? 'Amazon Fire TV / Fire TV Stick' : (/tv|leanback/i.test(`${chars} ${model}`) ? 'Smart TV / Android TV' : 'Dispositivo ADB en Red');
+
+  const memTotalKb = Number((memR.stdout || '').match(/MemTotal:\s*(\d+)/i)?.[1] || 0);
+  const totalRamGB = memTotalKb > 0 ? `${(memTotalKb / 1024 / 1024).toFixed(2)} GB` : 'No reportada';
+  const resolution = (sizeR.stdout || '').replace(/Physical size:\s*/i, '').trim() || 'No reportada';
+
+  return {
+    ok: true,
+    connected: true,
+    target,
+    ip,
+    port,
+    deviceType,
+    isFireTv,
+    brand: brand || manuf || 'Desconocida',
+    manufacturer: manuf || brand || 'Desconocido',
+    model: model || target,
+    osVersion: isFireTv ? `Fire OS / Android ${verR.stdout || ''}`.trim() : `Android ${verR.stdout || 'No reportado'}`,
+    sdk: sdkR.stdout || 'No reportado',
+    resolution,
+    totalRam: totalRamGB,
+    characteristics: chars || (isFireTv ? 'Fire TV / Streaming' : 'TV / Media')
+  };
+}
+
 async function inspectAdbDevice() {
   const devRes = await runCmd('adb devices');
-  const firstSerial = (devRes.stdout || '')
-    .split('\n')
-    .slice(1)
-    .map((l) => l.trim().split(/\s+/))
-    .find((p) => p.length >= 2 && p[1] === 'device')?.[0];
+  const lines = (devRes.stdout || '').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 2 && p[1] === 'device');
+  const usbOrFirst = lines.find((p) => !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(p[0]))?.[0] || lines[0]?.[0];
 
-  if (!firstSerial) {
+  if (!usbOrFirst) {
     return { connected: false, error: 'Sin dispositivo ADB conectado' };
   }
 
@@ -725,23 +819,23 @@ async function inspectAdbDevice() {
     camPropR,
     cpuInfoR
   ] = await Promise.all([
-    runCmd(`adb -s ${firstSerial} shell getprop ro.product.model`),
-    runCmd(`adb -s ${firstSerial} shell getprop ro.product.brand`),
-    runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.release`),
-    runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.sdk`),
-    runCmd(`adb -s ${firstSerial} shell getprop ro.build.version.security_patch`),
-    runCmd(`adb -s ${firstSerial} shell getprop ro.build.display.id`),
-    runCmd(`adb -s ${firstSerial} shell uname -r`),
-    runCmd(`adb -s ${firstSerial} shell uname -a`),
-    runCmd(`adb -s ${firstSerial} shell cat /proc/version`),
-    runCmd(`adb -s ${firstSerial} shell cat /proc/meminfo | head -n 3`),
-    runCmd(`adb -s ${firstSerial} shell dumpsys battery`),
-    runCmd(`adb -s ${firstSerial} shell wm size`),
-    runCmd(`adb -s ${firstSerial} shell dumpsys media.camera.proxy 2>/dev/null | grep -iE "camera|facing|package|id|device" | head -n 14`),
-    runCmd(`adb -s ${firstSerial} shell dumpsys camera.service 2>/dev/null | grep -iE "camera|facing|sensor|id|device|size|mp|megapixel" | head -n 16`),
-    runCmd(`adb -s ${firstSerial} shell dumpsys media.camera 2>/dev/null | grep -iE "camera id|facing|lens|sensor|characteristic|number of cameras|size|fps" | head -n 18`),
-    runCmd(`adb -s ${firstSerial} shell getprop | grep -iE "camera|cam|sensor|miui.*cam|hyperos.*cam|qti.*cam|vendor.camera" | head -n 16`),
-    runCmd(`adb -s ${firstSerial} shell grep -m1 -E "Hardware|model name|Processor" /proc/cpuinfo | cut -d: -f2`)
+    runCmd(`adb -s ${usbOrFirst} shell getprop ro.product.model`),
+    runCmd(`adb -s ${usbOrFirst} shell getprop ro.product.brand`),
+    runCmd(`adb -s ${usbOrFirst} shell getprop ro.build.version.release`),
+    runCmd(`adb -s ${usbOrFirst} shell getprop ro.build.version.sdk`),
+    runCmd(`adb -s ${usbOrFirst} shell getprop ro.build.version.security_patch`),
+    runCmd(`adb -s ${usbOrFirst} shell getprop ro.build.display.id`),
+    runCmd(`adb -s ${usbOrFirst} shell uname -r`),
+    runCmd(`adb -s ${usbOrFirst} shell uname -a`),
+    runCmd(`adb -s ${usbOrFirst} shell cat /proc/version`),
+    runCmd(`adb -s ${usbOrFirst} shell cat /proc/meminfo | head -n 3`),
+    runCmd(`adb -s ${usbOrFirst} shell dumpsys battery`),
+    runCmd(`adb -s ${usbOrFirst} shell wm size`),
+    runCmd(`adb -s ${usbOrFirst} shell dumpsys media.camera.proxy 2>/dev/null | grep -iE "camera|facing|package|id|device" | head -n 14`),
+    runCmd(`adb -s ${usbOrFirst} shell dumpsys camera.service 2>/dev/null | grep -iE "camera|facing|sensor|id|device|size|mp|megapixel" | head -n 16`),
+    runCmd(`adb -s ${usbOrFirst} shell dumpsys media.camera 2>/dev/null | grep -iE "camera id|facing|lens|sensor|characteristic|number of cameras|size|fps" | head -n 18`),
+    runCmd(`adb -s ${usbOrFirst} shell getprop | grep -iE "camera|cam|sensor|miui.*cam|hyperos.*cam|qti.*cam|vendor.camera" | head -n 16`),
+    runCmd(`adb -s ${usbOrFirst} shell grep -m1 -E "Hardware|model name|Processor" /proc/cpuinfo | cut -d: -f2`)
   ]);
 
   const memTotalKb = Number((memR.stdout || '').match(/MemTotal:\s*(\d+)/i)?.[1] || 0);
@@ -776,8 +870,8 @@ async function inspectAdbDevice() {
 
   return {
     connected: true,
-    serial: firstSerial,
-    model: [brandR.stdout, modelR.stdout].filter(Boolean).join(' ') || firstSerial,
+    serial: usbOrFirst,
+    model: [brandR.stdout, modelR.stdout].filter(Boolean).join(' ') || usbOrFirst,
     androidVersion: verR.stdout || 'No reportado',
     sdk: sdkR.stdout || 'No reportado',
     securityPatch: secPatchR.stdout || 'No reportado',
@@ -805,7 +899,8 @@ async function inspectAdbDevice() {
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return sendJson(res, 200, { ok: true });
-  const urlPath = (req.url || '/').split('?')[0];
+  const parsedUrl = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+  const urlPath = parsedUrl.pathname;
 
   if (urlPath === '/api/health') {
     return sendJson(res, 200, {
@@ -828,6 +923,20 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/network/scan') {
     const netData = await scanLocalNetworkAndPorts();
     return sendJson(res, 200, netData);
+  }
+  if (urlPath === '/api/adb/connect' || urlPath === '/api/tv/connect' || urlPath === '/api/network/adb-connect') {
+    const body = await readJsonBody(req);
+    const ip = body.ip || parsedUrl.searchParams.get('ip') || '';
+    const port = body.port || parsedUrl.searchParams.get('port') || 5555;
+    const result = await connectAndInspectTvOrAdb(ip, port);
+    return sendJson(res, result.ok ? 200 : 400, result);
+  }
+  if (urlPath === '/api/tv/info' || urlPath === '/api/adb/tv') {
+    const target = lastRemoteAdbTarget;
+    if (!target) return sendJson(res, 200, { ok: true, connected: false });
+    const [ip, port] = target.split(':');
+    const result = await connectAndInspectTvOrAdb(ip, port || 5555);
+    return sendJson(res, 200, result);
   }
   if (urlPath === '/api/adb/inspect') {
     const device = await inspectAdbDevice();
