@@ -3,7 +3,7 @@ const os = require('os');
 const net = require('net');
 const { exec } = require('child_process');
 
-const AGENT_VERSION = '2.7.0';
+const AGENT_VERSION = '2.8.0';
 const PORT = process.env.PORT || 3000;
 const HOST = '127.0.0.1';
 
@@ -22,7 +22,7 @@ function runCmd(cmd, timeoutMs = 6000) {
   });
 }
 
-function runPs(psCommand, timeoutMs = 8500) {
+function runPs(psCommand, timeoutMs = 9000) {
   const encoded = Buffer.from(psCommand, 'utf16le').toString('base64');
   return runCmd(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, timeoutMs);
 }
@@ -269,54 +269,48 @@ $bats = @(Get-CimInstance Win32_Battery)
 if ($bats.Count -eq 0) {
   $bats = @(Get-WmiObject Win32_Battery)
 }
-$wmiBatStatus = Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus | Select-Object -First 1
-$wmiBatFull = Get-CimInstance -Namespace root\\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1
-$pnpBat = @(Get-PnpDevice -Class Battery -PresentOnly | Where-Object { $_.FriendlyName -notmatch 'Microsoft AC Adapter' })
+$wmiBatStatusAll = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus)
+$wmiBatStatus = if ($wmiBatStatusAll.Count -gt 0) { $wmiBatStatusAll[0] } else { $null }
+$wmiBatFullAll = @(Get-CimInstance -Namespace root\\wmi -ClassName BatteryFullChargedCapacity)
+$wmiBatFull = if ($wmiBatFullAll.Count -gt 0) { $wmiBatFullAll[0] } else { $null }
+$pnpBat = @(Get-CimInstance Win32_PnPEntity | Where-Object {
+  ($_.Name -match 'Battery|Bater[ií]a' -and $_.Name -notmatch 'AC Adapter|Adaptador de CA') -or
+  ($_.PNPClass -eq 'Battery')
+})
 
-$batObj = if ($bats.Count -gt 0) {
-  $b = $bats[0]
+$hasBatDevice = ($bats.Count -gt 0) -or ($wmiBatStatusAll.Count -gt 0) -or ($pnpBat.Count -gt 0) -or ($cs -and ([int]$cs.PCSystemType -eq 2 -or [int]$cs.PCSystemType -eq 8))
+
+$batObj = if ($hasBatDevice) {
+  $b = if ($bats.Count -gt 0) { $bats[0] } else { $null }
   $pct = $null
-  if ($null -ne $b.EstimatedChargeRemaining -and [int]$b.EstimatedChargeRemaining -ge 0) {
+  if ($b -and $null -ne $b.EstimatedChargeRemaining -and [int]$b.EstimatedChargeRemaining -ge 0 -and [int]$b.EstimatedChargeRemaining -le 100) {
     $pct = [int]$b.EstimatedChargeRemaining
-  } elseif ($wmiBatStatus -and $wmiBatFull -and $wmiBatFull.FullChargedCapacity -gt 0) {
+  } elseif ($wmiBatStatus -and $wmiBatFull -and [double]$wmiBatFull.FullChargedCapacity -gt 0) {
     $pct = [Math]::Min(100, [Math]::Max(0, [Math]::Round(([double]$wmiBatStatus.RemainingCapacity / [double]$wmiBatFull.FullChargedCapacity) * 100)))
+  } elseif ($wmiBatStatus -and $null -ne $wmiBatStatus.RemainingCapacity -and [double]$wmiBatStatus.RemainingCapacity -gt 0) {
+    $pct = 100
   }
-  $volt = if ($b.DesignVoltage -and [double]$b.DesignVoltage -gt 0) {
-    "$([math]::Round([double]$b.DesignVoltage/1000,2)) V"
+
+  $volt = "ACPI Windows"
+  if ($b -and $b.DesignVoltage -and [double]$b.DesignVoltage -gt 0) {
+    $vVal = [double]$b.DesignVoltage
+    $volt = if ($vVal -gt 100) { "$([math]::Round($vVal/1000,2)) V" } else { "$([math]::Round($vVal,2)) V" }
   } elseif ($wmiBatStatus -and $wmiBatStatus.Voltage -and [double]$wmiBatStatus.Voltage -gt 0) {
-    "$([math]::Round([double]$wmiBatStatus.Voltage/1000,2)) V"
-  } else {
-    "ACPI Windows"
+    $vVal = [double]$wmiBatStatus.Voltage
+    $volt = if ($vVal -gt 100) { "$([math]::Round($vVal/1000,2)) V" } else { "$([math]::Round($vVal,2)) V" }
   }
-  $chg = ([int]$b.BatteryStatus -eq 2) -or ($wmiBatStatus -and [bool]$wmiBatStatus.Charging)
+
+  $chg = ($b -and [int]$b.BatteryStatus -eq 2) -or ($wmiBatStatus -and [bool]$wmiBatStatus.Charging)
+  $statusTxt = if ($chg) { "Cargando" } elseif ($b -and [int]$b.BatteryStatus -eq 1) { "Descargando" } else { "Batería presente" }
+
   @{
     hasBattery = $true
     percent = $pct
     voltage = $volt
-    status = if ($chg) { "Cargando" } else { "En batería" }
+    status = $statusTxt
     isCharging = [bool]$chg
     cycleCount = 0
-    cycleNote = "Batería Windows ACPI"
-  }
-} elseif ($wmiBatStatus -or $pnpBat.Count -gt 0 -or ($cs -and [int]$cs.PCSystemType -eq 2)) {
-  $pct = $null
-  if ($wmiBatStatus -and $wmiBatFull -and $wmiBatFull.FullChargedCapacity -gt 0) {
-    $pct = [Math]::Min(100, [Math]::Max(0, [Math]::Round(([double]$wmiBatStatus.RemainingCapacity / [double]$wmiBatFull.FullChargedCapacity) * 100)))
-  }
-  $volt = if ($wmiBatStatus -and $wmiBatStatus.Voltage -and [double]$wmiBatStatus.Voltage -gt 0) {
-    "$([math]::Round([double]$wmiBatStatus.Voltage/1000,2)) V"
-  } else {
-    "Batería interna"
-  }
-  $chg = [bool]($wmiBatStatus -and $wmiBatStatus.Charging)
-  @{
-    hasBattery = $true
-    percent = $pct
-    voltage = $volt
-    status = if ($chg) { "Cargando" } else { "Batería detectada" }
-    isCharging = $chg
-    cycleCount = 0
-    cycleNote = "Batería laptop detectada"
+    cycleNote = "Batería detectada en Windows"
   }
 } else {
   @{
@@ -360,7 +354,7 @@ $out = @{
 }
 $out | ConvertTo-Json -Compress -Depth 4
 `;
-  const res = await runPs(psScript, 9000);
+  const res = await runPs(psScript, 9500);
   if (!res.ok || !res.stdout) return null;
   try {
     return JSON.parse(res.stdout);
